@@ -11,6 +11,7 @@ import (
 
 	"cricket-ground-feedback/internal/junior"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 func juniorFormPathID(r *http.Request, key string) int64 {
@@ -157,7 +158,12 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 					juniorHTTPError(w, r, err)
 					return
 				}
-				http.Redirect(w, r, fmt.Sprintf("/admin/juniors/forms/%d?success=%s", saved, url.QueryEscape("Official form published. Earlier submitted responses remain in history.")), http.StatusSeeOther)
+				query := url.Values{"success": {"Official form published. Earlier submitted responses remain in history."}}
+				if token, err := uuid.Parse(r.PostForm.Get("builder_draft_token")); err == nil {
+					query.Set("builder_draft", juniorBuilderDraftKey(p.AdminID, input))
+					query.Set("builder_draft_token", token.String())
+				}
+				http.Redirect(w, r, fmt.Sprintf("/admin/juniors/forms/%d?%s", saved, query.Encode()), http.StatusSeeOther)
 				return
 			default:
 				juniorHTTPError(w, r, junior.ErrValidation)
@@ -273,6 +279,12 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 		}
 		s.juniorPageStart(w, r, input.Title)
 		defer juniorPageEnd(w)
+		publishQuery := r.URL.Query()
+		draftKey := publishQuery.Get("builder_draft")
+		token, tokenErr := uuid.Parse(publishQuery.Get("builder_draft_token"))
+		if tokenErr == nil && strings.HasPrefix(draftKey, fmt.Sprintf("gmcl:junior-builder:%d:%d:", p.AdminID, input.SeasonID)) {
+			fmt.Fprintf(w, `<span hidden id="junior-published-draft" data-key="%s" data-token="%s"></span>%s`, escapeHTML(draftKey), token.String(), juniorClearPublishedDraftScript)
+		}
 		fmt.Fprintf(w, `<p>Current version deadline: %s. Submitted responses retain their original version and deadline.</p><div class="d-flex flex-wrap gap-2 mb-3"><a class="btn btn-outline-primary" href="/admin/juniors/forms/%d?edit=1">Publish a new version</a><form method="POST">`, input.DueDate.Format("2006-01-02"), id)
 		juniorFixtureCSRF(w, r)
 		fmt.Fprint(w, `<input type="hidden" name="action" value="remind"><button class="btn btn-outline-secondary">Remind outstanding clubs</button></form></div>`)
@@ -286,6 +298,22 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 	}
 }
 
+func juniorBuilderDraftKey(adminID int32, input junior.FormInput) string {
+	return fmt.Sprintf("gmcl:junior-builder:%d:%d:%d:%d", adminID, input.SeasonID, input.ID, input.CurrentVersionID)
+}
+
+const juniorClearPublishedDraftScript = `<script>
+(() => {
+	const receipt = document.getElementById('junior-published-draft').dataset;
+	try {
+		const draft = JSON.parse(localStorage.getItem(receipt.key));
+		if (draft?.token === receipt.token) localStorage.removeItem(receipt.key);
+	} catch {
+		// Publishing still succeeds if the browser cannot access draft storage.
+	}
+})();
+</script>`
+
 func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request, input junior.FormInput, clubs []junior.ClubSummary, seasons []junior.Season) {
 	open := false
 	for _, season := range seasons {
@@ -298,7 +326,14 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 		fmt.Fprint(w, `<div class="alert alert-warning">Choose an open junior season before publishing a form.</div>`)
 		return
 	}
-	fmt.Fprint(w, `<p>Add questions and use section headings to group them, for example U9s and U11s. More information appears under each label. Blank items are left out.</p><form method="POST">`)
+	fmt.Fprintf(w, `<p>Add questions and use section headings to group them, for example U9s and U11s. More information appears under each label. Blank items are left out.</p><form method="POST" id="junior-form-builder" data-draft-key="%s">
+<div class="alert alert-info">
+<p class="mb-2">Your draft saves in this browser as you work, even before clubs are active. Return here using the same browser and account.</p>
+<div class="d-flex flex-wrap gap-2 align-items-center">
+<button class="btn btn-sm btn-outline-primary" type="button" id="junior-save-builder-draft">Save draft</button>
+<button class="btn btn-sm btn-outline-secondary" type="button" id="junior-discard-builder-draft" hidden>Discard draft</button>
+<span role="status" id="junior-builder-draft-status"></span>
+</div></div><input type="hidden" name="builder_draft_token">`, juniorBuilderDraftKey(s.juniorPrincipal(r).AdminID, input))
 	juniorFixtureCSRF(w, r)
 	fmt.Fprintf(w, `<input type="hidden" name="action" value="publish"><input type="hidden" name="season_id" value="%d"><input type="hidden" name="current_version_id" value="%d"><div class="row g-3 mb-3"><label class="col-md-8">Form title<input class="form-control" name="title" maxlength="200" value="%s" required></label><label class="col-md-4">Deadline<input class="form-control" type="date" name="due_date" value="%s" required></label><label class="col-12">Instructions<textarea class="form-control" name="description" maxlength="4000" rows="3">%s</textarea></label></div>`, input.SeasonID, input.CurrentVersionID, escapeHTML(input.Title), func() string {
 		if input.DueDate.IsZero() {
@@ -324,7 +359,6 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 <button class="btn btn-outline-primary" type="button" id="junior-add-question">Add question</button>
 <button class="btn btn-outline-primary" type="button" id="junior-add-section">Add section</button>
 </div><p class="small text-muted">You can add up to %d questions and section headings in total.</p>`, junior.MaxFormFields)
-	fmt.Fprint(w, juniorFormBuilderScript)
 	selected := map[int32]bool{}
 	for _, id := range input.ClubIDs {
 		selected[id] = true
@@ -351,7 +385,7 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 	} else {
 		fmt.Fprint(w, `<div class="alert alert-warning">Activate junior participation for at least one club before publishing.</div>`)
 	}
-	fmt.Fprint(w, `</form>`)
+	fmt.Fprint(w, `</form>`, juniorFormBuilderScript)
 }
 
 func juniorRenderBuilderItem(w http.ResponseWriter, i int, f junior.FormField) {
@@ -394,6 +428,74 @@ const juniorFormBuilderScript = `<script>
 	const template = document.getElementById('junior-form-item-template');
 	const addQuestion = document.getElementById('junior-add-question');
 	const addSection = document.getElementById('junior-add-section');
+	const form = document.getElementById('junior-form-builder');
+	const key = form.dataset.draftKey;
+	const status = document.getElementById('junior-builder-draft-status');
+	const discard = document.getElementById('junior-discard-builder-draft');
+	const token = form.elements.builder_draft_token;
+	const details = Array.from(form.querySelectorAll('[name="title"], [name="description"], [name="due_date"], [name="requires_review"], [name="club_id"]'));
+	const detailKey = field => field.name === 'club_id' ? 'club:' + field.value : field.name;
+	const value = field => field.type === 'checkbox' ? field.checked : field.value;
+	function setValue(field, saved) {
+		if (field.type === 'checkbox') field.checked = saved === true;
+		else if (typeof saved === 'string') field.value = saved;
+	}
+	let lastSaved = null;
+
+	function saveDraft() {
+		try {
+			if (localStorage.getItem(key) !== lastSaved) {
+				status.textContent = 'This draft changed in another tab. Copy any new edits before reopening the form.';
+				token.value = '';
+				return;
+			}
+			const fields = Array.from(list.children, item => Array.from(item.querySelectorAll('[name]'), value));
+			const draft = {token: crypto.randomUUID(), fields, details: Object.fromEntries(details.map(field => [detailKey(field), value(field)]))};
+			const snapshot = JSON.stringify(draft);
+			localStorage.setItem(key, snapshot);
+			lastSaved = snapshot;
+			token.value = draft.token;
+			discard.hidden = false;
+			status.textContent = 'Draft saved in this browser.';
+		} catch {
+			status.textContent = 'Draft could not be saved. Keep this tab open and copy your work.';
+		}
+	}
+
+	function restoreDraft() {
+		try {
+			lastSaved = localStorage.getItem(key);
+			if (!lastSaved) return;
+			const draft = JSON.parse(lastSaved);
+			if (!Array.isArray(draft.fields) || draft.fields.length > Number(list.dataset.limit) || !draft.details) {
+				throw new Error('Invalid form draft');
+			}
+			const items = draft.fields.map(values => {
+				const item = template.content.firstElementChild.cloneNode(true);
+				item.querySelectorAll('[name]').forEach((field, index) => setValue(field, values[index]));
+				return item;
+			});
+			list.replaceChildren(...items);
+			for (const field of details) setValue(field, draft.details[detailKey(field)]);
+			token.value = draft.token;
+			discard.hidden = false;
+			status.textContent = 'Saved draft restored.';
+		} catch {
+			discard.hidden = lastSaved === null;
+			status.textContent = 'The saved draft could not be opened.';
+		}
+	}
+
+	document.getElementById('junior-save-builder-draft').addEventListener('click', saveDraft);
+	discard.addEventListener('click', () => {
+		if (!confirm('Discard the saved draft and reopen the form?')) return;
+		try {
+			if (localStorage.getItem(key) === lastSaved) localStorage.removeItem(key);
+			location.reload();
+		} catch {
+			status.textContent = 'The saved draft could not be removed.';
+		}
+	});
 
 	function refresh() {
 		const items = Array.from(list.children);
@@ -421,11 +523,17 @@ const juniorFormBuilderScript = `<script>
 		item.querySelector('select').value = type;
 		list.append(item);
 		refresh();
+		saveDraft();
 		item.querySelector('input[name^="field_label_"]').focus();
 	}
 	addQuestion.addEventListener('click', () => add('text'));
 	addSection.addEventListener('click', () => add('section'));
-	list.addEventListener('input', refresh);
+	function trackEdit() {
+		refresh();
+		saveDraft();
+	}
+	form.addEventListener('input', trackEdit);
+	form.addEventListener('change', trackEdit);
 	list.addEventListener('click', event => {
 		const action = event.target.dataset.itemAction;
 		if (!action) return;
@@ -434,14 +542,17 @@ const juniorFormBuilderScript = `<script>
 			const next = item.nextElementSibling || item.previousElementSibling;
 			item.remove();
 			refresh();
+			saveDraft();
 			(next ? next.querySelector('summary') : addQuestion).focus();
 			return;
 		}
 		if (action === 'up') list.insertBefore(item, item.previousElementSibling);
 		if (action === 'down') list.insertBefore(item.nextElementSibling, item);
 		refresh();
+		saveDraft();
 		(item.contains(document.activeElement) ? document.activeElement : item.querySelector('summary')).focus();
 	});
+	restoreDraft();
 	refresh();
 })();
 </script>`
