@@ -61,7 +61,7 @@ func TestJuniorFormHTTPWorkflowPostgres(t *testing.T) {
 		return adminWorkspaceHandlerRequest(t, router, seed.Admin.AdminID, method, path, values)
 	}
 	builder := staffRequest("GET", fmt.Sprintf("/admin/juniors/forms/new?season_id=%d", seed.SeasonID), nil)
-	assertAdminWorkspaceHandlerHTML(t, builder, []string{"Publish official form", "Add question", "Add section", "More information", "Target clubs", "Answer type"}, []string{"JSON"})
+	assertAdminWorkspaceHandlerHTML(t, builder, []string{"Publish official form", "Add question", "Add section", "More information", "Target clubs", "Answer type", "Save draft", "Your draft saves in this browser"}, []string{">JSON"})
 	values := url.Values{"csrf_token": {"synthetic-csrf-token"}, "action": {"publish"}, "season_id": {strconv.FormatInt(seed.SeasonID, 10)}, "title": {"Synthetic official form"}, "description": {"Synthetic instructions"}, "due_date": {"2027-05-01"}, "requires_review": {"1"}, "field_label_1": {"Official answer"}, "field_type_1": {"text"}, "field_required_1": {"1"}, "field_label_2": {"Contact email"}, "field_type_2": {"email"}}
 	values.Set("field_label_3", "U11s")
 	values.Set("field_type_3", "section")
