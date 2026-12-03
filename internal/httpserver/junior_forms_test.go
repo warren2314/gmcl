@@ -29,7 +29,22 @@ func TestJuniorFormBuilderParsesQuestionsAndTargets(t *testing.T) {
 	if len(input.Fields) != 2 || input.Fields[0].Key != "question_1" || !input.Fields[0].Required || len(input.Fields[1].Options) != 3 || len(input.ClubIDs) != 2 || !input.RequiresReview || input.SeasonID != 7 {
 		t.Fatalf("builder contract: %+v", input)
 	}
-	for _, bad := range []struct{ key, value string }{{"field_label_" + strconv.Itoa(junior.MaxFormFields+1), "Unexpected"}, {"field_type_1", "file"}, {"field_description_1", strings.Repeat("a", 1001)}, {"field_options_2", "U9\nU9"}, {"club_id", "-1"}, {"due_date", "not a date"}} {
+	// Long guidance with line breaks is accepted when the browser would accept
+	// it: CRLF counts as one character and is stored as a plain line break.
+	long := url.Values{}
+	for key, items := range values {
+		long[key] = append([]string{}, items...)
+	}
+	long.Set("field_description_1", strings.Repeat("Bring kit.\r\n", 300)+strings.Repeat("é", 400))
+	long.Set("description", strings.Repeat("Read carefully.\r\n", 200))
+	accepted, err := juniorParseFormBuilder(juniorBuilderRequest(long), 0)
+	if err != nil {
+		t.Fatalf("guidance within the browser limit rejected: %v", err)
+	}
+	if strings.Contains(accepted.Fields[0].Description, "\r") || strings.Contains(accepted.Description, "\r") || junior.FormTextLength(accepted.Fields[0].Description) != 3700 {
+		t.Fatalf("line breaks not normalised: %d", junior.FormTextLength(accepted.Fields[0].Description))
+	}
+	for _, bad := range []struct{ key, value string }{{"field_label_" + strconv.Itoa(junior.MaxFormFields+1), "Unexpected"}, {"field_type_1", "file"}, {"field_description_1", strings.Repeat("a", junior.MaxFormTextLength+1)}, {"field_options_2", "U9\nU9"}, {"club_id", "-1"}, {"due_date", "not a date"}} {
 		t.Run(bad.key+bad.value, func(t *testing.T) {
 			copy := url.Values{}
 			for key, items := range values {

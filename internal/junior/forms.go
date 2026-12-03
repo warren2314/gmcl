@@ -16,6 +16,17 @@ import (
 
 const MaxFormFields = 100
 
+// MaxFormTextLength is the longest form instructions or per-question "More
+// information" text, counted in characters as the browser counts them.
+const MaxFormTextLength = 4000
+
+// FormTextLength counts characters the way a browser textarea does: a line
+// break submitted as CRLF counts once, and accented or pasted characters
+// count once rather than by their encoded byte size.
+func FormTextLength(text string) int {
+	return utf8.RuneCountInString(strings.ReplaceAll(text, "\r\n", "\n"))
+}
+
 type FormField struct {
 	Key         string   `json:"key"`
 	Label       string   `json:"label"`
@@ -120,8 +131,8 @@ func ValidateFormFields(fields []FormField) error {
 			return fmt.Errorf("%w: each field needs a unique key and a short label", ErrValidation)
 		}
 		keys[f.Key] = true
-		if utf8.RuneCountInString(f.Description) > 1000 || strings.ContainsRune(f.Description, 0) {
-			return fmt.Errorf("%w: more information must be 1,000 characters or fewer", ErrValidation)
+		if FormTextLength(f.Description) > MaxFormTextLength || strings.ContainsRune(f.Description, 0) {
+			return fmt.Errorf("%w: the More information text for %q is %d characters; it must be %d characters or fewer", ErrValidation, f.Label, FormTextLength(f.Description), MaxFormTextLength)
 		}
 		if f.Type == "section" {
 			if f.Required || len(f.Options) != 0 {
@@ -226,7 +237,7 @@ func (s *Service) PublishForm(ctx context.Context, p Principal, input FormInput)
 	if err := ValidateFormFields(input.Fields); err != nil {
 		return 0, err
 	}
-	if input.SeasonID < 1 || strings.TrimSpace(input.Title) == "" || len(input.Title) > 200 || len(input.Description) > 4000 || strings.ContainsAny(input.Title, "\x00\r\n") || strings.ContainsRune(input.Description, 0) || input.DueDate.IsZero() || len(input.ClubIDs) < 1 || len(input.ClubIDs) > 1000 {
+	if input.SeasonID < 1 || strings.TrimSpace(input.Title) == "" || len(input.Title) > 200 || FormTextLength(input.Description) > MaxFormTextLength || strings.ContainsAny(input.Title, "\x00\r\n") || strings.ContainsRune(input.Description, 0) || input.DueDate.IsZero() || len(input.ClubIDs) < 1 || len(input.ClubIDs) > 1000 {
 		return 0, fmt.Errorf("%w: provide a season, title, deadline and target clubs", ErrValidation)
 	}
 	tx, err := s.DB.Begin(ctx)

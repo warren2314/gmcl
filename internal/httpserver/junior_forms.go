@@ -40,7 +40,7 @@ func juniorFormListLink(p junior.Principal) string {
 // The builder exposes questions rather than a JSON configuration document.
 // Blank slots are ignored; a populated slot retains its key in later versions.
 func juniorParseFormBuilder(r *http.Request, id int64) (junior.FormInput, error) {
-	input := junior.FormInput{ID: id, CurrentVersionID: juniorFixtureFormID(r, "current_version_id"), SeasonID: juniorFixtureFormID(r, "season_id"), Title: strings.TrimSpace(r.FormValue("title")), Description: r.FormValue("description"), RequiresReview: r.FormValue("requires_review") == "1"}
+	input := junior.FormInput{ID: id, CurrentVersionID: juniorFixtureFormID(r, "current_version_id"), SeasonID: juniorFixtureFormID(r, "season_id"), Title: strings.TrimSpace(r.FormValue("title")), Description: strings.ReplaceAll(r.FormValue("description"), "\r\n", "\n"), RequiresReview: r.FormValue("requires_review") == "1"}
 	due, err := time.Parse("2006-01-02", r.FormValue("due_date"))
 	if err != nil {
 		return input, fmt.Errorf("%w: enter a valid deadline", junior.ErrValidation)
@@ -63,7 +63,7 @@ func juniorParseFormBuilder(r *http.Request, id int64) (junior.FormInput, error)
 		suffix := strconv.Itoa(i)
 		label := strings.TrimSpace(r.FormValue("field_label_" + suffix))
 		choices := r.FormValue("field_options_" + suffix)
-		description := strings.TrimSpace(r.FormValue("field_description_" + suffix))
+		description := strings.TrimSpace(strings.ReplaceAll(r.FormValue("field_description_"+suffix), "\r\n", "\n"))
 		required := r.FormValue("field_required_"+suffix) == "1"
 		if label == "" {
 			if required || description != "" || strings.TrimSpace(choices) != "" {
@@ -412,7 +412,7 @@ func juniorRenderBuilderItem(w http.ResponseWriter, i int, f junior.FormField) {
 	if f.Required {
 		checked = " checked"
 	}
-	fmt.Fprintf(w, `</select></label><label class="col-12">More information (optional)<textarea class="form-control" name="field_description_%d" maxlength="1000" rows="2">%s</textarea></label>
+	fmt.Fprintf(w, `</select></label><label class="col-12">More information (optional)<textarea class="form-control" name="field_description_%d" maxlength="4000" rows="3">%s</textarea></label>
 <label class="col-md-8" data-item-choices>Choices (one per line)<textarea class="form-control" name="field_options_%d" rows="2">%s</textarea></label>
 <div class="col-md-4" data-item-required><label class="form-check mt-4"><input class="form-check-input" type="checkbox" name="field_required_%d" value="1"%s>Answer required</label></div>
 <div class="col-12 d-flex gap-2 flex-wrap">
