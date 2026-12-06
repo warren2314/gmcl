@@ -61,7 +61,7 @@ func TestJuniorFormHTTPWorkflowPostgres(t *testing.T) {
 		return adminWorkspaceHandlerRequest(t, router, seed.Admin.AdminID, method, path, values)
 	}
 	builder := staffRequest("GET", fmt.Sprintf("/admin/juniors/forms/new?season_id=%d", seed.SeasonID), nil)
-	assertAdminWorkspaceHandlerHTML(t, builder, []string{"Publish official form", "Add question", "Add section", "More information", "Target clubs", "Answer type", "Save draft", "Your draft saves in this browser"}, []string{">JSON"})
+	assertAdminWorkspaceHandlerHTML(t, builder, []string{"Publish official form", "Add question", "Add section", "More information", "Target clubs", "Answer type", "Save draft", "Your draft saves to the server"}, []string{">JSON"})
 	values := url.Values{"csrf_token": {"synthetic-csrf-token"}, "action": {"publish"}, "season_id": {strconv.FormatInt(seed.SeasonID, 10)}, "title": {"Synthetic official form"}, "description": {"Synthetic instructions"}, "due_date": {"2027-05-01"}, "requires_review": {"1"}, "field_label_1": {"Official answer"}, "field_type_1": {"text"}, "field_required_1": {"1"}, "field_label_2": {"Contact email"}, "field_type_2": {"email"}}
 	values.Set("field_label_3", "U11s")
 	values.Set("field_type_3", "section")
@@ -245,4 +245,120 @@ func TestJuniorFormHTTPWorkflowPostgres(t *testing.T) {
 	captureAdminWorkspaceHandlerHTML(t, "junior-form-builder", builder.Body.String())
 	captureAdminWorkspaceHandlerHTML(t, "junior-form-club-receipt", historyPage.Body.String())
 	captureAdminWorkspaceHandlerHTML(t, "junior-form-club-list", clubList.Body.String())
+}
+
+func TestJuniorFormBuilderServerDraftsSharedAcrossStaffPostgres(t *testing.T) {
+	ctx, pool := newAdminWorkspaceMigratedDB(t)
+	t.Setenv("ADMIN_SESSION_SECRET", "synthetic-server-drafts-secret")
+	t.Setenv("SUPER_ADMIN_EMAILS", "")
+
+	adminOne, _, _ := seedJuniorAccessAdminClub(t, ctx, pool)
+	var adminTwo int32
+	if err := pool.QueryRow(ctx, `INSERT INTO admin_users(username,email,password_hash,role,is_active) VALUES('warren_review','warren@example.invalid','unused','super_admin',true) RETURNING id`).Scan(&adminTwo); err != nil {
+		t.Fatal(err)
+	}
+	svc := junior.NewService(pool)
+	seasonID, err := svc.SaveSeason(ctx, junior.Principal{AdminID: adminOne}, junior.SeasonInput{
+		Name:      "2027 Shared Drafts Season",
+		StartDate: time.Date(2027, 4, 1, 0, 0, 0, 0, time.UTC),
+		EndDate:   time.Date(2027, 9, 30, 0, 0, 0, 0, time.UTC),
+		State:     "open",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &Server{DB: pool, LondonLoc: juniorLondon()}
+	router := chi.NewRouter()
+	router.Mount("/admin", server.adminRouter())
+
+	// 1. Admin 1 (Joe) saves a work-in-progress draft with no deadline and no active clubs yet.
+	saveResp := adminWorkspaceHandlerRequest(t, router, adminOne, "POST", "/admin/juniors/forms/new", url.Values{
+		"csrf_token":          {"synthetic-csrf-token"},
+		"action":              {"save_draft"},
+		"season_id":           {strconv.FormatInt(seasonID, 10)},
+		"title":               {"Joe 2027 Registration WIP"},
+		"description":         {"Draft instructions in progress"},
+		"is_onboarding":       {"1"},
+		"field_label_1":       {"Club kit"},
+		"field_type_1":        {"text"},
+		"field_description_1": {"Tell us your main colours"},
+		"field_required_1":    {"1"},
+	})
+	if saveResp.Code != http.StatusSeeOther {
+		t.Fatalf("save_draft failed: %d %s", saveResp.Code, saveResp.Body.String())
+	}
+	loc, err := url.Parse(saveResp.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftID := loc.Query().Get("draft_id")
+	if draftID == "" {
+		t.Fatalf("expected draft_id in redirect %s", loc.String())
+	}
+
+	// 2. Admin 1 updates the same draft via the JSON autosave endpoint.
+	autosaveResp := adminWorkspaceHandlerRequest(t, router, adminOne, "POST", "/admin/juniors/forms/drafts/autosave", url.Values{
+		"csrf_token":          {"synthetic-csrf-token"},
+		"draft_id":            {draftID},
+		"season_id":           {strconv.FormatInt(seasonID, 10)},
+		"title":               {"Joe 2027 Registration WIP v2"},
+		"description":         {"Updated instructions"},
+		"is_onboarding":       {"1"},
+		"field_label_1":       {"Club kit"},
+		"field_type_1":        {"text"},
+		"field_description_1": {"Tell us your main colours"},
+		"field_required_1":    {"1"},
+	})
+	if autosaveResp.Code != http.StatusOK || !strings.Contains(autosaveResp.Body.String(), `"draft_id":`+draftID) {
+		t.Fatalf("autosave failed: %d %s", autosaveResp.Code, autosaveResp.Body.String())
+	}
+
+	// 3. Admin 2 (Warren) visits /admin/juniors/forms and sees Joe's saved draft!
+	listPage := adminWorkspaceHandlerRequest(t, router, adminTwo, "GET", fmt.Sprintf("/admin/juniors/forms?season_id=%d", seasonID), nil)
+	assertAdminWorkspaceHandlerHTML(t, listPage, []string{"Saved form drafts", "Joe 2027 Registration WIP v2", "Registration / Onboarding", "Continue editing"}, nil)
+
+	// 4. Admin 2 opens the draft in the builder and sees all saved fields.
+	editPage := adminWorkspaceHandlerRequest(t, router, adminTwo, "GET", fmt.Sprintf("/admin/juniors/forms/new?season_id=%d&draft_id=%s", seasonID, draftID), nil)
+	assertAdminWorkspaceHandlerHTML(t, editPage, []string{"Joe 2027 Registration WIP v2", "Updated instructions", "Club kit", "Tell us your main colours"}, nil)
+
+	// 5. Admin 2 publishes the draft -> official form is created and draft is cleared.
+	pubResp := adminWorkspaceHandlerRequest(t, router, adminTwo, "POST", "/admin/juniors/forms/new", url.Values{
+		"csrf_token":          {"synthetic-csrf-token"},
+		"action":              {"publish"},
+		"draft_id":            {draftID},
+		"season_id":           {strconv.FormatInt(seasonID, 10)},
+		"title":               {"2027 Registration Final"},
+		"description":         {"Updated instructions"},
+		"due_date":            {"2027-04-20"},
+		"is_onboarding":       {"1"},
+		"field_label_1":       {"Club kit"},
+		"field_type_1":        {"text"},
+		"field_description_1": {"Tell us your main colours"},
+		"field_required_1":    {"1"},
+	})
+	if pubResp.Code != http.StatusSeeOther {
+		t.Fatalf("publish from draft failed: %d %s", pubResp.Code, pubResp.Body.String())
+	}
+	listAfter := adminWorkspaceHandlerRequest(t, router, adminTwo, "GET", fmt.Sprintf("/admin/juniors/forms?season_id=%d", seasonID), nil)
+	assertAdminWorkspaceHandlerHTML(t, listAfter, []string{"2027 Registration Final"}, []string{"Saved form drafts", "Joe 2027 Registration WIP v2"})
+
+	// 6. Save another draft and delete it via the list delete action.
+	secondDraftID, err := svc.SaveFormBuilderDraft(ctx, junior.Principal{AdminID: adminOne}, junior.FormBuilderDraft{
+		SeasonID: seasonID, Title: "Discardable draft",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp := adminWorkspaceHandlerRequest(t, router, adminTwo, "POST", fmt.Sprintf("/admin/juniors/forms/drafts/%d/delete", secondDraftID), url.Values{
+		"csrf_token": {"synthetic-csrf-token"},
+		"season_id":  {strconv.FormatInt(seasonID, 10)},
+	})
+	if delResp.Code != http.StatusSeeOther {
+		t.Fatalf("delete draft failed: %d %s", delResp.Code, delResp.Body.String())
+	}
+	remaining, err := svc.ListFormBuilderDrafts(ctx, junior.Principal{AdminID: adminTwo}, seasonID)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected 0 remaining drafts, got %+v err=%v", remaining, err)
+	}
 }

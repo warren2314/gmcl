@@ -114,6 +114,118 @@ func juniorParseFormBuilder(r *http.Request, id int64) (junior.FormInput, error)
 	return input, nil
 }
 
+func juniorParseFormBuilderDraft(r *http.Request, formID int64) (junior.FormBuilderDraft, error) {
+	if formID == 0 {
+		formID = juniorFixtureFormID(r, "form_id")
+	}
+	draft := junior.FormBuilderDraft{
+		ID:             juniorFixtureFormID(r, "draft_id"),
+		SeasonID:       juniorFixtureFormID(r, "season_id"),
+		FormID:         formID,
+		BaseVersionID:  juniorFixtureFormID(r, "current_version_id"),
+		Title:          strings.TrimSpace(r.FormValue("title")),
+		Description:    strings.ReplaceAll(r.FormValue("description"), "\r\n", "\n"),
+		DueDate:        strings.TrimSpace(r.FormValue("due_date")),
+		RequiresReview: r.FormValue("requires_review") == "1",
+		IsOnboarding:   r.FormValue("is_onboarding") == "1",
+	}
+	for i := 1; i <= junior.MaxFormFields; i++ {
+		suffix := strconv.Itoa(i)
+		label := strings.TrimSpace(r.FormValue("field_label_" + suffix))
+		choices := r.FormValue("field_options_" + suffix)
+		description := strings.TrimSpace(strings.ReplaceAll(r.FormValue("field_description_"+suffix), "\r\n", "\n"))
+		required := r.FormValue("field_required_"+suffix) == "1"
+		fieldType := r.FormValue("field_type_" + suffix)
+		key := r.FormValue("field_key_" + suffix)
+		if label == "" && description == "" && strings.TrimSpace(choices) == "" && !required && (fieldType == "" || fieldType == "text") {
+			continue
+		}
+		if fieldType == "" {
+			fieldType = "text"
+		}
+		field := junior.FormField{Key: key, Label: label, Description: description, Type: fieldType, Required: required}
+		if field.Type == "team_entries" {
+			field.Required = true
+		}
+		if field.Type == "select" {
+			for _, option := range strings.Split(strings.ReplaceAll(choices, "\r\n", "\n"), "\n") {
+				if option = strings.TrimSpace(option); option != "" {
+					field.Options = append(field.Options, option)
+				}
+			}
+		}
+		draft.Fields = append(draft.Fields, field)
+	}
+	seen := map[int32]bool{}
+	for _, raw := range r.PostForm["club_id"] {
+		n, e := strconv.ParseInt(raw, 10, 32)
+		if e != nil || n < 1 {
+			continue
+		}
+		club := int32(n)
+		if !seen[club] {
+			draft.ClubIDs = append(draft.ClubIDs, club)
+			seen[club] = true
+		}
+	}
+	return draft, nil
+}
+
+func (s *Server) handleJuniorFormDraftAutosave() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := s.juniorPrincipal(r)
+		if p.AdminID < 1 || p.ReadOnly {
+			juniorHTTPError(w, r, junior.ErrForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		if err := r.ParseForm(); err != nil {
+			juniorHTTPError(w, r, junior.ErrValidation)
+			return
+		}
+		draft, err := juniorParseFormBuilderDraft(r, 0)
+		if err != nil {
+			juniorHTTPError(w, r, err)
+			return
+		}
+		savedID, err := junior.NewService(s.DB).SaveFormBuilderDraft(r.Context(), p, draft)
+		if err != nil {
+			juniorHTTPError(w, r, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"draft_id": savedID,
+			"saved_at": time.Now().In(juniorLondon()).Format("15:04"),
+		})
+	}
+}
+
+func (s *Server) handleJuniorFormDraftDelete() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := s.juniorPrincipal(r)
+		if p.AdminID < 1 || p.ReadOnly {
+			juniorHTTPError(w, r, junior.ErrForbidden)
+			return
+		}
+		draftID := juniorFormPathID(r, "draftID")
+		if draftID < 1 {
+			juniorHTTPError(w, r, junior.ErrNotFound)
+			return
+		}
+		if err := junior.NewService(s.DB).DeleteFormBuilderDraft(r.Context(), p, draftID); err != nil {
+			juniorHTTPError(w, r, err)
+			return
+		}
+		target := "/admin/juniors/forms?success=Draft+deleted."
+		if seasonID := juniorFixtureFormID(r, "season_id"); seasonID > 0 {
+			target = fmt.Sprintf("/admin/juniors/forms?season_id=%d&success=Draft+deleted.", seasonID)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+	}
+}
+
 func (s *Server) handleJuniorForms() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p := s.juniorPrincipal(r)
@@ -147,6 +259,40 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 				}
 				http.Redirect(w, r, fmt.Sprintf("/admin/juniors/forms/%d?success=%s", id, url.QueryEscape(fmt.Sprintf("Reminders prepared for %d outstanding club assignments with recipients. Delivery status is shown in Messages.", count))), http.StatusSeeOther)
 				return
+			case "save_draft":
+				draft, err := juniorParseFormBuilderDraft(r, id)
+				if err != nil {
+					juniorHTTPError(w, r, err)
+					return
+				}
+				savedID, err := svc.SaveFormBuilderDraft(r.Context(), p, draft)
+				if err != nil {
+					juniorHTTPError(w, r, err)
+					return
+				}
+				q := url.Values{"draft_id": {strconv.FormatInt(savedID, 10)}, "success": {"Draft saved to the server. All junior staff can view and continue editing it."}}
+				if id > 0 {
+					q.Set("edit", "1")
+					http.Redirect(w, r, fmt.Sprintf("/admin/juniors/forms/%d?%s", id, q.Encode()), http.StatusSeeOther)
+					return
+				}
+				q.Set("season_id", strconv.FormatInt(draft.SeasonID, 10))
+				http.Redirect(w, r, "/admin/juniors/forms/new?"+q.Encode(), http.StatusSeeOther)
+				return
+			case "delete_draft":
+				draftID := juniorFixtureFormID(r, "draft_id")
+				if draftID > 0 {
+					if err := svc.DeleteFormBuilderDraft(r.Context(), p, draftID); err != nil && err != junior.ErrNotFound {
+						juniorHTTPError(w, r, err)
+						return
+					}
+				}
+				target := "/admin/juniors/forms?success=Draft+discarded."
+				if seasonID := juniorFixtureFormID(r, "season_id"); seasonID > 0 {
+					target = fmt.Sprintf("/admin/juniors/forms?season_id=%d&success=Draft+discarded.", seasonID)
+				}
+				http.Redirect(w, r, target, http.StatusSeeOther)
+				return
 			case "publish":
 				input, err := juniorParseFormBuilder(r, id)
 				if err != nil {
@@ -157,6 +303,9 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 				if err != nil {
 					juniorHTTPError(w, r, err)
 					return
+				}
+				if draftID := juniorFixtureFormID(r, "draft_id"); draftID > 0 {
+					_ = svc.DeleteFormBuilderDraft(r.Context(), p, draftID)
 				}
 				query := url.Values{"success": {"Official form published. Earlier submitted responses remain in history."}}
 				if token, err := uuid.Parse(r.PostForm.Get("builder_draft_token")); err == nil {
@@ -211,10 +360,39 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 				juniorRenderFormAssignmentTable(w, p, items)
 				return
 			}
+			drafts, err := svc.ListFormBuilderDrafts(r.Context(), p, seasonID)
+			if err != nil {
+				juniorHTTPError(w, r, err)
+				return
+			}
 			s.juniorPageStart(w, r, "Official junior forms")
 			defer juniorPageEnd(w)
 			juniorFormSeasonSelector(w, r, seasons, seasonID)
-			fmt.Fprintf(w, `<p>Publish a versioned form to selected clubs, track submissions and review responses. Designate one form per season as the registration/onboarding form so newly invited clubs must complete it first.</p><a class="btn btn-primary mb-3" href="/admin/juniors/forms/new?season_id=%d">Create official form</a><div class="table-responsive"><table class="table"><thead><tr><th>Form</th><th>Deadline</th><th>Outstanding</th><th>Overdue</th><th>For review</th><th>Completed</th></tr></thead><tbody>`, seasonID)
+			fmt.Fprintf(w, `<p>Publish a versioned form to selected clubs, track submissions and review responses. Designate one form per season as the registration/onboarding form so newly invited clubs must complete it first.</p><a class="btn btn-primary mb-3" href="/admin/juniors/forms/new?season_id=%d">Create official form</a>`, seasonID)
+			if len(drafts) > 0 {
+				fmt.Fprint(w, `<section class="card mb-4"><div class="card-header"><strong>Saved form drafts</strong> <span class="text-muted small">(unpublished — visible to all junior staff)</span></div><div class="table-responsive"><table class="table mb-0"><thead><tr><th>Draft</th><th>Questions</th><th>Last saved</th><th>Actions</th></tr></thead><tbody>`)
+				for _, d := range drafts {
+					title := d.Title
+					if title == "" {
+						title = "(Untitled draft)"
+					}
+					editHref := fmt.Sprintf("/admin/juniors/forms/new?season_id=%d&draft_id=%d", d.SeasonID, d.ID)
+					kindNote := "New form draft"
+					if d.FormID > 0 {
+						editHref = fmt.Sprintf("/admin/juniors/forms/%d?edit=1&draft_id=%d", d.FormID, d.ID)
+						kindNote = fmt.Sprintf("Draft next version of form #%d", d.FormID)
+					}
+					badge := ""
+					if d.IsOnboarding {
+						badge = ` <span class="badge text-bg-primary">Registration / Onboarding</span>`
+					}
+					fmt.Fprintf(w, `<tr><td><a href="%s"><strong>%s</strong></a>%s<div class="small text-muted">%s · %s</div></td><td>%d</td><td>%s<div class="small text-muted">%s</div></td><td><div class="d-flex gap-2 flex-wrap"><a class="btn btn-sm btn-outline-primary" href="%s">Continue editing</a><form method="POST" action="/admin/juniors/forms/drafts/%d/delete">`, escapeHTML(editHref), escapeHTML(title), badge, escapeHTML(d.Season), escapeHTML(kindNote), len(d.Fields), escapeHTML(d.UpdatedByName), d.UpdatedAt.In(juniorLondon()).Format("2 Jan 2006 15:04 MST"), escapeHTML(editHref), d.ID)
+					juniorFixtureCSRF(w, r)
+					fmt.Fprintf(w, `<input type="hidden" name="season_id" value="%d"><button class="btn btn-sm btn-outline-danger">Delete</button></form></div></td></tr>`, seasonID)
+				}
+				fmt.Fprint(w, `</tbody></table></div></section>`)
+			}
+			fmt.Fprint(w, `<div class="table-responsive"><table class="table"><thead><tr><th>Form</th><th>Deadline</th><th>Outstanding</th><th>Overdue</th><th>For review</th><th>Completed</th></tr></thead><tbody>`)
 			count := 0
 			for _, f := range forms {
 				if seasonID > 0 && f.SeasonID != seasonID {
@@ -269,6 +447,33 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 			}
 		}
 		if isNew || r.URL.Query().Get("edit") == "1" {
+			var loadedDraft *junior.FormBuilderDraft
+			if draftID := juniorQueryID(r, "draft_id"); draftID > 0 {
+				d, e := svc.GetFormBuilderDraft(r.Context(), p, draftID)
+				if e != nil {
+					juniorHTTPError(w, r, e)
+					return
+				}
+				if d.FormID != id {
+					juniorHTTPError(w, r, junior.ErrNotFound)
+					return
+				}
+				loadedDraft = &d
+				input.SeasonID = d.SeasonID
+				input.Title = d.Title
+				input.Description = d.Description
+				input.RequiresReview = d.RequiresReview
+				input.IsOnboarding = d.IsOnboarding
+				input.Fields = d.Fields
+				input.ClubIDs = d.ClubIDs
+				if d.DueDate != "" {
+					if parsed, perr := time.Parse("2006-01-02", d.DueDate); perr == nil {
+						input.DueDate = parsed
+					}
+				} else {
+					input.DueDate = time.Time{}
+				}
+			}
 			clubs, err := svc.ListClubs(r.Context(), p, input.SeasonID)
 			if err != nil {
 				juniorHTTPError(w, r, err)
@@ -276,10 +481,10 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 			}
 			s.juniorPageStart(w, r, "Publish official form")
 			defer juniorPageEnd(w)
-			if isNew {
+			if isNew && loadedDraft == nil {
 				juniorFormSeasonSelector(w, r, seasons, input.SeasonID)
 			}
-			s.renderJuniorFormBuilder(w, r, input, clubs, seasons)
+			s.renderJuniorFormBuilder(w, r, input, loadedDraft, clubs, seasons)
 			return
 		}
 		filtered := juniorFilterFormAssignments(assignments, r.URL.Query().Get("status"), r.URL.Query().Get("q"))
@@ -327,7 +532,7 @@ const juniorClearPublishedDraftScript = `<script>
 })();
 </script>`
 
-func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request, input junior.FormInput, clubs []junior.ClubSummary, seasons []junior.Season) {
+func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request, input junior.FormInput, serverDraft *junior.FormBuilderDraft, clubs []junior.ClubSummary, seasons []junior.Season) {
 	open := false
 	for _, season := range seasons {
 		if season.ID == input.SeasonID {
@@ -339,16 +544,24 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 		fmt.Fprint(w, `<div class="alert alert-warning">Choose an open junior season before publishing a form.</div>`)
 		return
 	}
-	fmt.Fprintf(w, `<p>Add questions and use section headings to group them, for example U9s and U11s. More information appears under each label. Blank items are left out.</p><form method="POST" id="junior-form-builder" data-draft-key="%s">
+	var draftID int64
+	draftStatus := ""
+	discardHidden := " hidden"
+	if serverDraft != nil {
+		draftID = serverDraft.ID
+		draftStatus = fmt.Sprintf("Last saved by %s at %s.", serverDraft.UpdatedByName, serverDraft.UpdatedAt.In(juniorLondon()).Format("2 Jan 2006 15:04 MST"))
+		discardHidden = ""
+	}
+	fmt.Fprintf(w, `<p>Add questions and use section headings to group them, for example U9s and U11s. More information appears under each label. Blank items are left out.</p><form method="POST" id="junior-form-builder" data-draft-key="%s" data-autosave-url="/admin/juniors/forms/drafts/autosave">
 <div class="alert alert-info">
-<p class="mb-2">Your draft saves in this browser as you work, even before clubs are active. Return here using the same browser and account.</p>
+<p class="mb-2">Your draft saves to the server as you work, so all junior staff can view and continue editing it from any browser (even before clubs are active).</p>
 <div class="d-flex flex-wrap gap-2 align-items-center">
-<button class="btn btn-sm btn-outline-primary" type="button" id="junior-save-builder-draft">Save draft</button>
-<button class="btn btn-sm btn-outline-secondary" type="button" id="junior-discard-builder-draft" hidden>Discard draft</button>
-<span role="status" id="junior-builder-draft-status"></span>
-</div></div><input type="hidden" name="builder_draft_token">`, juniorBuilderDraftKey(s.juniorPrincipal(r).AdminID, input))
+<button class="btn btn-sm btn-outline-primary" type="submit" name="action" value="save_draft" formnovalidate id="junior-save-builder-draft">Save draft</button>
+<button class="btn btn-sm btn-outline-secondary" type="submit" name="action" value="delete_draft" formnovalidate id="junior-discard-builder-draft"%s>Discard draft</button>
+<span role="status" id="junior-builder-draft-status">%s</span>
+</div></div><input type="hidden" name="builder_draft_token"><input type="hidden" name="draft_id" value="%d"><input type="hidden" name="form_id" value="%d">`, juniorBuilderDraftKey(s.juniorPrincipal(r).AdminID, input), discardHidden, escapeHTML(draftStatus), draftID, input.ID)
 	juniorFixtureCSRF(w, r)
-	fmt.Fprintf(w, `<input type="hidden" name="action" value="publish"><input type="hidden" name="season_id" value="%d"><input type="hidden" name="current_version_id" value="%d"><div class="row g-3 mb-3"><label class="col-md-8">Form title<input class="form-control" name="title" maxlength="200" value="%s" required></label><label class="col-md-4">Deadline<input class="form-control" type="date" name="due_date" value="%s" required></label><label class="col-12">Instructions<textarea class="form-control" name="description" maxlength="4000" rows="3">%s</textarea></label></div>`, input.SeasonID, input.CurrentVersionID, escapeHTML(input.Title), func() string {
+	fmt.Fprintf(w, `<input type="hidden" name="season_id" value="%d"><input type="hidden" name="current_version_id" value="%d"><div class="row g-3 mb-3"><label class="col-md-8">Form title<input class="form-control" name="title" maxlength="200" value="%s" required></label><label class="col-md-4">Deadline<input class="form-control" type="date" name="due_date" value="%s" required></label><label class="col-12">Instructions<textarea class="form-control" name="description" maxlength="4000" rows="3">%s</textarea></label></div>`, input.SeasonID, input.CurrentVersionID, escapeHTML(input.Title), func() string {
 		if input.DueDate.IsZero() {
 			return ""
 		}
@@ -404,7 +617,7 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 	if count == 0 {
 		fmt.Fprint(w, `<div class="alert alert-warning">No active clubs in this season yet. Tick <strong>Use as season registration / onboarding form</strong> above to publish now ready for club invitations, or activate clubs first for a standard form.</div>`)
 	}
-	fmt.Fprint(w, `<button class="btn btn-primary">Publish official form</button>`)
+	fmt.Fprint(w, `<button class="btn btn-primary" type="submit" name="action" value="publish">Publish official form</button>`)
 	fmt.Fprint(w, `</form>`, juniorFormBuilderScript)
 }
 
@@ -450,46 +663,66 @@ const juniorFormBuilderScript = `<script>
 	const addSection = document.getElementById('junior-add-section');
 	const form = document.getElementById('junior-form-builder');
 	const key = form.dataset.draftKey;
+	const autosaveURL = form.dataset.autosaveUrl;
 	const status = document.getElementById('junior-builder-draft-status');
 	const discard = document.getElementById('junior-discard-builder-draft');
-	const token = form.elements.builder_draft_token;
+	const draftIDInput = form.elements.draft_id;
 	const details = Array.from(form.querySelectorAll('[name="title"], [name="description"], [name="due_date"], [name="requires_review"], [name="is_onboarding"], [name="club_id"]'));
 	const detailKey = field => field.name === 'club_id' ? 'club:' + field.value : field.name;
-	const value = field => field.type === 'checkbox' ? field.checked : field.value;
 	function setValue(field, saved) {
 		if (field.type === 'checkbox') field.checked = saved === true;
 		else if (typeof saved === 'string') field.value = saved;
 	}
-	let lastSaved = null;
+	let saveTimer = null;
+	let saving = false;
+	let pendingSave = false;
 
-	function saveDraft() {
+	async function saveDraftToServer(fromLegacyBrowser) {
+		if (saving) {
+			pendingSave = true;
+			return;
+		}
+		saving = true;
+		pendingSave = false;
+		status.textContent = 'Saving draft to server...';
 		try {
-			if (localStorage.getItem(key) !== lastSaved) {
-				status.textContent = 'This draft changed in another tab. Copy any new edits before reopening the form.';
-				token.value = '';
-				return;
+			const body = new URLSearchParams(new FormData(form));
+			const res = await fetch(autosaveURL, {method: 'POST', body, credentials: 'same-origin'});
+			if (!res.ok) throw new Error(await res.text());
+			const data = await res.json();
+			if (data.draft_id) {
+				draftIDInput.value = String(data.draft_id);
+				const u = new URL(location.href);
+				u.searchParams.set('draft_id', String(data.draft_id));
+				history.replaceState(null, '', u.toString());
 			}
-			const fields = Array.from(list.children, item => Array.from(item.querySelectorAll('[name]'), value));
-			const draft = {token: crypto.randomUUID(), fields, details: Object.fromEntries(details.map(field => [detailKey(field), value(field)]))};
-			const snapshot = JSON.stringify(draft);
-			localStorage.setItem(key, snapshot);
-			lastSaved = snapshot;
-			token.value = draft.token;
 			discard.hidden = false;
-			status.textContent = 'Draft saved in this browser.';
+			if (fromLegacyBrowser) {
+				try { localStorage.removeItem(key); } catch {}
+				status.textContent = 'Previous browser draft restored and saved to the server (' + (data.saved_at || 'now') + ').';
+			} else {
+				status.textContent = 'Draft saved to server at ' + (data.saved_at || 'now') + ' (visible to all junior staff).';
+			}
 		} catch {
-			status.textContent = 'Draft could not be saved. Keep this tab open and copy your work.';
+			status.textContent = 'Autosave could not reach the server. Click Save draft to retry.';
+		} finally {
+			saving = false;
+			if (pendingSave) saveDraftToServer(false);
 		}
 	}
 
-	function restoreDraft() {
+	function scheduleSave() {
+		clearTimeout(saveTimer);
+		saveTimer = setTimeout(() => saveDraftToServer(false), 800);
+	}
+
+	function migrateLegacyBrowserDraft() {
+		if (draftIDInput.value && draftIDInput.value !== '0') return;
 		try {
-			lastSaved = localStorage.getItem(key);
-			if (!lastSaved) return;
-			const draft = JSON.parse(lastSaved);
-			if (!Array.isArray(draft.fields) || draft.fields.length > Number(list.dataset.limit) || !draft.details) {
-				throw new Error('Invalid form draft');
-			}
+			const raw = localStorage.getItem(key);
+			if (!raw) return;
+			const draft = JSON.parse(raw);
+			if (!Array.isArray(draft.fields) || draft.fields.length > Number(list.dataset.limit) || !draft.details) return;
 			const items = draft.fields.map(values => {
 				const item = template.content.firstElementChild.cloneNode(true);
 				item.querySelectorAll('[name]').forEach((field, index) => setValue(field, values[index]));
@@ -497,23 +730,16 @@ const juniorFormBuilderScript = `<script>
 			});
 			list.replaceChildren(...items);
 			for (const field of details) setValue(field, draft.details[detailKey(field)]);
-			token.value = draft.token;
-			discard.hidden = false;
-			status.textContent = 'Saved draft restored.';
+			refresh();
+			saveDraftToServer(true);
 		} catch {
-			discard.hidden = lastSaved === null;
-			status.textContent = 'The saved draft could not be opened.';
+			// Ignore unreadable browser storage.
 		}
 	}
 
-	document.getElementById('junior-save-builder-draft').addEventListener('click', saveDraft);
-	discard.addEventListener('click', () => {
-		if (!confirm('Discard the saved draft and reopen the form?')) return;
-		try {
-			if (localStorage.getItem(key) === lastSaved) localStorage.removeItem(key);
-			location.reload();
-		} catch {
-			status.textContent = 'The saved draft could not be removed.';
+	discard.addEventListener('click', event => {
+		if (!confirm('Discard this saved draft?')) {
+			event.preventDefault();
 		}
 	});
 
@@ -543,14 +769,14 @@ const juniorFormBuilderScript = `<script>
 		item.querySelector('select').value = type;
 		list.append(item);
 		refresh();
-		saveDraft();
+		scheduleSave();
 		item.querySelector('input[name^="field_label_"]').focus();
 	}
 	addQuestion.addEventListener('click', () => add('text'));
 	addSection.addEventListener('click', () => add('section'));
 	function trackEdit() {
 		refresh();
-		saveDraft();
+		scheduleSave();
 	}
 	form.addEventListener('input', trackEdit);
 	form.addEventListener('change', trackEdit);
@@ -562,18 +788,18 @@ const juniorFormBuilderScript = `<script>
 			const next = item.nextElementSibling || item.previousElementSibling;
 			item.remove();
 			refresh();
-			saveDraft();
+			scheduleSave();
 			(next ? next.querySelector('summary') : addQuestion).focus();
 			return;
 		}
 		if (action === 'up') list.insertBefore(item, item.previousElementSibling);
 		if (action === 'down') list.insertBefore(item.nextElementSibling, item);
 		refresh();
-		saveDraft();
+		scheduleSave();
 		(item.contains(document.activeElement) ? document.activeElement : item.querySelector('summary')).focus();
 	});
-	restoreDraft();
 	refresh();
+	migrateLegacyBrowserDraft();
 })();
 </script>`
 

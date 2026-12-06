@@ -86,7 +86,7 @@ func TestJuniorFormResponseHTMLAndFilteredCSV(t *testing.T) {
 func TestJuniorFormBuilderRetainsUniqueKeysAcrossNewVersions(t *testing.T) {
 	s := &Server{}
 	w := httptest.NewRecorder()
-	s.renderJuniorFormBuilder(w, httptest.NewRequest("GET", "/admin/juniors/forms/1?edit=1", nil), junior.FormInput{ID: 1, SeasonID: 7, Fields: []junior.FormField{{Key: "question_2", Label: "Existing", Type: "text"}}}, []junior.ClubSummary{{ID: 1, Name: "A", State: "active"}}, []junior.Season{{ID: 7, Name: "2026", State: "open"}})
+	s.renderJuniorFormBuilder(w, httptest.NewRequest("GET", "/admin/juniors/forms/1?edit=1", nil), junior.FormInput{ID: 1, SeasonID: 7, Fields: []junior.FormField{{Key: "question_2", Label: "Existing", Type: "text"}}}, nil, []junior.ClubSummary{{ID: 1, Name: "A", State: "active"}}, []junior.Season{{ID: 7, Name: "2026", State: "open"}})
 	if !strings.Contains(w.Body.String(), `name="field_key_1" value="question_2"`) {
 		t.Fatal("the builder lost an existing question key")
 	}
