@@ -161,7 +161,14 @@ func (s *Server) handleJuniorClubProfile() http.HandlerFunc {
 		s.JuniorClubRecordSection(w, r, profile)
 		if p.AdminID > 0 && !p.ReadOnly {
 			csrf := escapeHTML(middleware.CSRFToken(r))
-			fmt.Fprint(w, `<section class="card mb-4"><div class="card-body"><h2 class="h4">Verified Junior Lead access</h2><p>Only the invited email can accept access. A replacement invitation keeps the current lead active until acceptance, then revokes the previous lead's sessions.</p><ul class="list-group mb-3">`)
+			onboardingForm, _ := svc.ActiveOnboardingForm(r.Context(), p)
+			fmt.Fprint(w, `<section class="card mb-4"><div class="card-body"><h2 class="h4">Verified Junior Lead access</h2><p>Only the invited email can accept access. A replacement invitation keeps the current lead active until acceptance, then revokes the previous lead's sessions.</p>`)
+			if onboardingForm != nil {
+				fmt.Fprintf(w, `<div class="alert alert-info"><strong>First-time onboarding form:</strong> inviting this club will automatically assign <a href="/admin/juniors/forms/%d">%s</a> (%s) if not already assigned. The club must complete and submit it before using the rest of the portal.</div>`, onboardingForm.FormID, escapeHTML(onboardingForm.Title), escapeHTML(onboardingForm.Season))
+			} else {
+				fmt.Fprint(w, `<div class="alert alert-light border">No season registration/onboarding form is currently designated for the open junior season. Designate one under <a href="/admin/juniors/forms">Official forms</a> if first-time invitees must complete a registration form before accessing the portal.</div>`)
+			}
+			fmt.Fprint(w, `<ul class="list-group mb-3">`)
 			for _, a := range access {
 				field, id := "invite_id", a.InviteID
 				if a.MembershipID > 0 {

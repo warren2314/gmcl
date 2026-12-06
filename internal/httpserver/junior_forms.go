@@ -40,7 +40,7 @@ func juniorFormListLink(p junior.Principal) string {
 // The builder exposes questions rather than a JSON configuration document.
 // Blank slots are ignored; a populated slot retains its key in later versions.
 func juniorParseFormBuilder(r *http.Request, id int64) (junior.FormInput, error) {
-	input := junior.FormInput{ID: id, CurrentVersionID: juniorFixtureFormID(r, "current_version_id"), SeasonID: juniorFixtureFormID(r, "season_id"), Title: strings.TrimSpace(r.FormValue("title")), Description: strings.ReplaceAll(r.FormValue("description"), "\r\n", "\n"), RequiresReview: r.FormValue("requires_review") == "1"}
+	input := junior.FormInput{ID: id, CurrentVersionID: juniorFixtureFormID(r, "current_version_id"), SeasonID: juniorFixtureFormID(r, "season_id"), Title: strings.TrimSpace(r.FormValue("title")), Description: strings.ReplaceAll(r.FormValue("description"), "\r\n", "\n"), RequiresReview: r.FormValue("requires_review") == "1", IsOnboarding: r.FormValue("is_onboarding") == "1"}
 	due, err := time.Parse("2006-01-02", r.FormValue("due_date"))
 	if err != nil {
 		return input, fmt.Errorf("%w: enter a valid deadline", junior.ErrValidation)
@@ -214,14 +214,18 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 			s.juniorPageStart(w, r, "Official junior forms")
 			defer juniorPageEnd(w)
 			juniorFormSeasonSelector(w, r, seasons, seasonID)
-			fmt.Fprintf(w, `<p>Publish a versioned form to selected clubs, track submissions and review responses. Overdue is a subset of outstanding.</p><a class="btn btn-primary mb-3" href="/admin/juniors/forms/new?season_id=%d">Create official form</a><div class="table-responsive"><table class="table"><thead><tr><th>Form</th><th>Deadline</th><th>Outstanding</th><th>Overdue</th><th>For review</th><th>Completed</th></tr></thead><tbody>`, seasonID)
+			fmt.Fprintf(w, `<p>Publish a versioned form to selected clubs, track submissions and review responses. Designate one form per season as the registration/onboarding form so newly invited clubs must complete it first.</p><a class="btn btn-primary mb-3" href="/admin/juniors/forms/new?season_id=%d">Create official form</a><div class="table-responsive"><table class="table"><thead><tr><th>Form</th><th>Deadline</th><th>Outstanding</th><th>Overdue</th><th>For review</th><th>Completed</th></tr></thead><tbody>`, seasonID)
 			count := 0
 			for _, f := range forms {
 				if seasonID > 0 && f.SeasonID != seasonID {
 					continue
 				}
 				count++
-				fmt.Fprintf(w, `<tr><td><a href="/admin/juniors/forms/%d">%s</a><div class="small text-muted">%s · version %d</div></td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>`, f.ID, escapeHTML(f.Title), escapeHTML(f.Season), f.Revision, f.DueDate.Format("2006-01-02"), f.Outstanding, f.Overdue, f.RequiresReview, f.Completed)
+				badge := ""
+				if f.IsOnboarding {
+					badge = ` <span class="badge text-bg-primary">Registration / Onboarding</span>`
+				}
+				fmt.Fprintf(w, `<tr><td><a href="/admin/juniors/forms/%d">%s</a>%s<div class="small text-muted">%s · version %d</div></td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>`, f.ID, escapeHTML(f.Title), badge, escapeHTML(f.Season), f.Revision, f.DueDate.Format("2006-01-02"), f.Outstanding, f.Overdue, f.RequiresReview, f.Completed)
 			}
 			if count == 0 {
 				fmt.Fprint(w, `<tr><td colspan="6">No official forms in this junior season.</td></tr>`)
@@ -248,13 +252,19 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 				juniorHTTPError(w, r, err)
 				return
 			}
-			input.ID, input.CurrentVersionID, input.SeasonID, input.Title, input.DueDate = id, summary.VersionID, summary.SeasonID, summary.Title, summary.DueDate
+			input.ID, input.CurrentVersionID, input.SeasonID, input.Title, input.DueDate, input.IsOnboarding = id, summary.VersionID, summary.SeasonID, summary.Title, summary.DueDate, summary.IsOnboarding
 			for _, a := range assignments {
 				if a.VersionID == summary.VersionID {
 					input.Fields = a.Fields
 					input.Description = a.Description
 					input.RequiresReview = a.RequiresReview
 					input.ClubIDs = append(input.ClubIDs, a.ClubID)
+				}
+			}
+			if len(input.Fields) == 0 {
+				var rawFields []byte
+				if err := s.DB.QueryRow(r.Context(), `SELECT description,requires_review,fields FROM junior_form_versions WHERE id=$1`, summary.VersionID).Scan(&input.Description, &input.RequiresReview, &rawFields); err == nil {
+					_ = json.Unmarshal(rawFields, &input.Fields)
 				}
 			}
 		}
@@ -284,6 +294,9 @@ func (s *Server) handleJuniorForms() http.HandlerFunc {
 		token, tokenErr := uuid.Parse(publishQuery.Get("builder_draft_token"))
 		if tokenErr == nil && strings.HasPrefix(draftKey, fmt.Sprintf("gmcl:junior-builder:%d:%d:", p.AdminID, input.SeasonID)) {
 			fmt.Fprintf(w, `<span hidden id="junior-published-draft" data-key="%s" data-token="%s"></span>%s`, escapeHTML(draftKey), token.String(), juniorClearPublishedDraftScript)
+		}
+		if input.IsOnboarding {
+			fmt.Fprint(w, `<div class="alert alert-info"><strong>Season registration / onboarding form.</strong> First-time club invitations in this season automatically assign this form, and newly invited clubs must submit it before accessing the rest of the portal.</div>`)
 		}
 		fmt.Fprintf(w, `<p>Current version deadline: %s. Submitted responses retain their original version and deadline.</p><div class="d-flex flex-wrap gap-2 mb-3"><a class="btn btn-outline-primary" href="/admin/juniors/forms/%d?edit=1">Publish a new version</a><form method="POST">`, input.DueDate.Format("2006-01-02"), id)
 		juniorFixtureCSRF(w, r)
@@ -345,7 +358,12 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 	if input.RequiresReview {
 		checked = " checked"
 	}
-	fmt.Fprintf(w, `<label class="form-check mb-3"><input class="form-check-input" type="checkbox" name="requires_review" value="1"%s>Require league review after submission</label>`, checked)
+	onboardingChecked := ""
+	if input.IsOnboarding {
+		onboardingChecked = " checked"
+	}
+	fmt.Fprintf(w, `<label class="form-check mb-2"><input class="form-check-input" type="checkbox" name="requires_review" value="1"%s>Require league review after submission</label>`, checked)
+	fmt.Fprintf(w, `<label class="form-check mb-3"><input class="form-check-input" type="checkbox" name="is_onboarding" value="1"%s>Use as season registration / onboarding form (automatically assigned on first club invite; clubs must submit before accessing the portal)</label>`, onboardingChecked)
 	fmt.Fprintf(w, `<div id="junior-form-items" data-limit="%d">`, junior.MaxFormFields)
 	for i, field := range input.Fields {
 		juniorRenderBuilderItem(w, i+1, field)
@@ -364,9 +382,12 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 		selected[id] = true
 	}
 	count := 0
-	fmt.Fprint(w, `<fieldset class="border rounded p-3 my-3"><legend class="h5">Target clubs</legend><p class="small text-muted">Only clubs with active junior participation in this season can be assigned.</p><div class="row g-2">`)
+	fmt.Fprint(w, `<fieldset class="border rounded p-3 my-3"><legend class="h5">Target clubs</legend><p class="small text-muted">Standard forms assign to selected active clubs. Season registration/onboarding forms may be published with no clubs selected yet — clubs receive them automatically when invited.</p><div class="row g-2">`)
 	for _, club := range clubs {
-		if club.State != "active" {
+		if club.Inactive {
+			continue
+		}
+		if club.State != "active" && !input.IsOnboarding {
 			continue
 		}
 		count++
@@ -380,11 +401,10 @@ func (s *Server) renderJuniorFormBuilder(w http.ResponseWriter, r *http.Request,
 	if input.ID > 0 {
 		fmt.Fprint(w, `<div class="alert alert-info">Publishing creates a new version. Outstanding drafts from the earlier version are superseded; submitted and completed responses remain available in history.</div>`)
 	}
-	if count > 0 {
-		fmt.Fprint(w, `<button class="btn btn-primary">Publish official form to selected clubs</button>`)
-	} else {
-		fmt.Fprint(w, `<div class="alert alert-warning">Activate junior participation for at least one club before publishing.</div>`)
+	if count == 0 {
+		fmt.Fprint(w, `<div class="alert alert-warning">No active clubs in this season yet. Tick <strong>Use as season registration / onboarding form</strong> above to publish now ready for club invitations, or activate clubs first for a standard form.</div>`)
 	}
+	fmt.Fprint(w, `<button class="btn btn-primary">Publish official form</button>`)
 	fmt.Fprint(w, `</form>`, juniorFormBuilderScript)
 }
 
@@ -401,7 +421,7 @@ func juniorRenderBuilderItem(w http.ResponseWriter, i int, f junior.FormField) {
 	fmt.Fprintf(w, `<details class="card mb-2" open><summary class="card-header"><span data-item-title>%s</span></summary><div class="card-body row g-3">
 <input type="hidden" name="field_key_%d" value="%s"><label class="col-md-8"><span data-item-label>%s</span><input class="form-control" name="field_label_%d" maxlength="160" value="%s"></label>
 <label class="col-md-4">Answer type or section<select class="form-select" name="field_type_%d">`, escapeHTML(title), i, escapeHTML(f.Key), label, i, escapeHTML(f.Label), i)
-	for _, kind := range []struct{ key, label string }{{"text", "Short text"}, {"long_text", "Long text"}, {"email", "Email address"}, {"number", "Number"}, {"date", "Date"}, {"yes_no", "Yes / no"}, {"select", "Choice"}, {"team_entries", "Team entries (required; league approval)"}, {"section", "Section heading"}} {
+	for _, kind := range []struct{ key, label string }{{"text", "Short text"}, {"long_text", "Long text"}, {"email", "Email address"}, {"number", "Number"}, {"date", "Date"}, {"yes_no", "Yes / no"}, {"select", "Choice"}, {"team_entries", "Team entries (required; league approval)"}, {"club_contacts", "Club contacts (syncs to club on approval)"}, {"club_grounds", "Home grounds (syncs to grounds on approval)"}, {"section", "Section heading"}} {
 		selected := ""
 		if kind.key == f.Type {
 			selected = " selected"
@@ -433,7 +453,7 @@ const juniorFormBuilderScript = `<script>
 	const status = document.getElementById('junior-builder-draft-status');
 	const discard = document.getElementById('junior-discard-builder-draft');
 	const token = form.elements.builder_draft_token;
-	const details = Array.from(form.querySelectorAll('[name="title"], [name="description"], [name="due_date"], [name="requires_review"], [name="club_id"]'));
+	const details = Array.from(form.querySelectorAll('[name="title"], [name="description"], [name="due_date"], [name="requires_review"], [name="is_onboarding"], [name="club_id"]'));
 	const detailKey = field => field.name === 'club_id' ? 'club:' + field.value : field.name;
 	const value = field => field.type === 'checkbox' ? field.checked : field.value;
 	function setValue(field, saved) {
@@ -751,7 +771,8 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 						continue
 					}
 					values[field.Key] = strings.TrimSpace(r.FormValue("answer_" + field.Key))
-					if field.Type == "team_entries" {
+					switch field.Type {
+					case "team_entries":
 						entries := []junior.TeamEntry{}
 						for i := 0; i < 10; i++ {
 							name, age := strings.TrimSpace(r.FormValue(fmt.Sprintf("team_%s_%d_name", field.Key, i))), r.FormValue(fmt.Sprintf("team_%s_%d_age", field.Key, i))
@@ -760,6 +781,41 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 							zone := r.FormValue(fmt.Sprintf("team_%s_%d_zone", field.Key, i))
 							if name != "" || age != "" || grade != "" || notes != "" || zone != "" {
 								entries = append(entries, junior.TeamEntry{Name: name, AgeGroup: age, RequestedGrade: grade, GradingNotes: notes, Zone: zone})
+							}
+						}
+						raw, e := json.Marshal(entries)
+						if e != nil {
+							juniorHTTPError(w, r, e)
+							return
+						}
+						values[field.Key] = string(raw)
+					case "club_contacts":
+						entries := []junior.RegistrationContactEntry{}
+						for i := 0; i < junior.MaxRegistrationContacts; i++ {
+							name := strings.TrimSpace(r.FormValue(fmt.Sprintf("contact_%s_%d_name", field.Key, i)))
+							email := strings.TrimSpace(r.FormValue(fmt.Sprintf("contact_%s_%d_email", field.Key, i)))
+							phone := strings.TrimSpace(r.FormValue(fmt.Sprintf("contact_%s_%d_phone", field.Key, i)))
+							role := strings.TrimSpace(r.FormValue(fmt.Sprintf("contact_%s_%d_role", field.Key, i)))
+							age := strings.TrimSpace(r.FormValue(fmt.Sprintf("contact_%s_%d_age", field.Key, i)))
+							if name != "" || email != "" || phone != "" || role != "" || age != "" {
+								entries = append(entries, junior.RegistrationContactEntry{FullName: name, Email: email, Phone: phone, Role: role, AgeGroup: age})
+							}
+						}
+						raw, e := json.Marshal(entries)
+						if e != nil {
+							juniorHTTPError(w, r, e)
+							return
+						}
+						values[field.Key] = string(raw)
+					case "club_grounds":
+						entries := []junior.RegistrationGroundEntry{}
+						for i := 0; i < junior.MaxRegistrationGrounds; i++ {
+							name := strings.TrimSpace(r.FormValue(fmt.Sprintf("ground_%s_%d_name", field.Key, i)))
+							address := strings.TrimSpace(r.FormValue(fmt.Sprintf("ground_%s_%d_address", field.Key, i)))
+							postcode := strings.TrimSpace(r.FormValue(fmt.Sprintf("ground_%s_%d_postcode", field.Key, i)))
+							notes := strings.TrimSpace(r.FormValue(fmt.Sprintf("ground_%s_%d_notes", field.Key, i)))
+							if name != "" || address != "" || postcode != "" || notes != "" {
+								entries = append(entries, junior.RegistrationGroundEntry{Name: name, Address: address, Postcode: postcode, LayoutNotes: notes})
 							}
 						}
 						raw, e := json.Marshal(entries)
@@ -797,7 +853,10 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 		if p.AdminID > 0 && !p.ReadOnly {
 			back = fmt.Sprintf("/admin/juniors/forms/%d", assignment.FormID)
 		}
-		fmt.Fprintf(w, `<a href="%s">Back to forms</a><p class="mt-3">%s · version %d · deadline %s · <strong>%s</strong></p><p style="white-space:pre-wrap">%s</p>`, escapeHTML(back), escapeHTML(assignment.Club), assignment.Revision, assignment.DueDate.Format("2006-01-02"), escapeHTML(junior.FormAssignmentStatus(assignment, time.Now())), escapeHTML(assignment.Description))
+		if p.AdminID > 0 || p.ReadOnly || !juniorOnboardingForRequest(r).GateActive() {
+			fmt.Fprintf(w, `<a href="%s">Back to forms</a>`, escapeHTML(back))
+		}
+		fmt.Fprintf(w, `<p class="mt-3">%s · version %d · deadline %s · <strong>%s</strong></p><p style="white-space:pre-wrap">%s</p>`, escapeHTML(assignment.Club), assignment.Revision, assignment.DueDate.Format("2006-01-02"), escapeHTML(junior.FormAssignmentStatus(assignment, time.Now())), escapeHTML(assignment.Description))
 		if assignment.ReviewReason != "" {
 			fmt.Fprintf(w, `<div class="alert alert-info"><strong>Latest league review:</strong> <span style="white-space:pre-wrap">%s</span></div>`, escapeHTML(assignment.ReviewReason))
 		}
@@ -815,17 +874,33 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 			juniorRenderFormValues(w, assignment.Fields, assignment.Values)
 			fmt.Fprint(w, `</div></section>`)
 		}
-		if p.AdminID > 0 && !p.ReadOnly && assignment.SubmissionID > 0 && assignment.Status == "submitted" && junior.HasTeamEntries(assignment.Fields) {
-			fmt.Fprintf(w, `<p><a class="btn btn-primary" href="/admin/juniors/forms/assignments/%d/team-entry">Review team entries and choose leagues</a></p><form method="POST">`, assignment.ID)
-			juniorFixtureCSRF(w, r)
-			fmt.Fprintf(w, `<input type="hidden" name="submission_id" value="%d"><label class="d-block">Reason for returning<textarea class="form-control" name="reason" required maxlength="2000"></textarea></label><button class="btn btn-outline-primary mt-2" name="action" value="return">Return to club for changes</button></form>`, assignment.SubmissionID)
+		if p.AdminID > 0 && !p.ReadOnly && assignment.SubmissionID > 0 && assignment.Status == "submitted" {
+			if junior.RequiresRegistrationApproval(assignment) {
+				fmt.Fprintf(w, `<p><a class="btn btn-primary" href="/admin/juniors/forms/assignments/%d/registration">Review registration and sync club details</a></p><form method="POST">`, assignment.ID)
+				juniorFixtureCSRF(w, r)
+				fmt.Fprintf(w, `<input type="hidden" name="submission_id" value="%d"><label class="d-block">Reason for returning<textarea class="form-control" name="reason" required maxlength="2000"></textarea></label><button class="btn btn-outline-primary mt-2" name="action" value="return">Return to club for changes</button></form>`, assignment.SubmissionID)
+			} else if junior.HasTeamEntries(assignment.Fields) {
+				fmt.Fprintf(w, `<p><a class="btn btn-primary" href="/admin/juniors/forms/assignments/%d/team-entry">Review team entries and choose leagues</a></p><form method="POST">`, assignment.ID)
+				juniorFixtureCSRF(w, r)
+				fmt.Fprintf(w, `<input type="hidden" name="submission_id" value="%d"><label class="d-block">Reason for returning<textarea class="form-control" name="reason" required maxlength="2000"></textarea></label><button class="btn btn-outline-primary mt-2" name="action" value="return">Return to club for changes</button></form>`, assignment.SubmissionID)
+			} else {
+				fmt.Fprint(w, `<section class="card mb-4"><div class="card-body"><h2 class="h4">Review submitted response</h2><form method="POST">`)
+				juniorFixtureCSRF(w, r)
+				fmt.Fprintf(w, `<input type="hidden" name="submission_id" value="%d"><label class="form-label" for="review-reason">Review note (required when returning)</label><textarea class="form-control mb-3" name="reason" id="review-reason" maxlength="2000" rows="3"></textarea><div class="d-flex flex-wrap gap-2"><button class="btn btn-success" name="action" value="complete">Mark completed</button><button class="btn btn-outline-primary" name="action" value="return">Return to club for changes</button></div></form></div></section>`, assignment.SubmissionID)
+			}
 		}
-		if p.AdminID > 0 && !p.ReadOnly && assignment.SubmissionID > 0 && assignment.Status == "submitted" && !junior.HasTeamEntries(assignment.Fields) {
-			fmt.Fprint(w, `<section class="card mb-4"><div class="card-body"><h2 class="h4">Review submitted response</h2><form method="POST">`)
-			juniorFixtureCSRF(w, r)
-			fmt.Fprintf(w, `<input type="hidden" name="submission_id" value="%d"><label class="form-label" for="review-reason">Review note (required when returning)</label><textarea class="form-control mb-3" name="reason" id="review-reason" maxlength="2000" rows="3"></textarea><div class="d-flex flex-wrap gap-2"><button class="btn btn-success" name="action" value="complete">Mark completed</button><button class="btn btn-outline-primary" name="action" value="return">Return to club for changes</button></div></form></div></section>`, assignment.SubmissionID)
-		}
-		if junior.HasTeamEntries(assignment.Fields) {
+		if junior.RequiresRegistrationApproval(assignment) {
+			plan, _, e := svc.RegistrationReceipt(r.Context(), p, id)
+			if e != nil {
+				juniorHTTPError(w, r, e)
+				return
+			}
+			if plan != nil {
+				fmt.Fprint(w, `<section class="mb-4"><h2 class="h4">Approved registration sync receipt</h2>`)
+				juniorRenderRegistrationPlan(w, *plan)
+				fmt.Fprint(w, `</section>`)
+			}
+		} else if junior.HasTeamEntries(assignment.Fields) {
 			items, e := svc.TeamEntryReceipt(r.Context(), p, id)
 			if e != nil {
 				juniorHTTPError(w, r, e)
@@ -866,7 +941,8 @@ func juniorRenderFormValues(w http.ResponseWriter, fields []junior.FormField, va
 			continue
 		}
 		value := values[f.Key]
-		if f.Type == "team_entries" {
+		switch f.Type {
+		case "team_entries":
 			entries, e := junior.ParseTeamEntries(value, false)
 			if e == nil {
 				parts := []string{}
@@ -874,6 +950,32 @@ func juniorRenderFormValues(w http.ResponseWriter, fields []junior.FormField, va
 					parts = append(parts, entry.Name+" ("+entry.AgeGroup+") · Requested grade: "+entry.RequestedGrade+" · Zone: "+entry.Zone+" · Grading notes: "+entry.GradingNotes)
 				}
 				value = strings.Join(parts, "; ")
+			}
+		case "club_contacts":
+			entries, e := junior.ParseRegistrationContacts(value, false)
+			if e == nil {
+				parts := []string{}
+				for _, entry := range entries {
+					role := junior.RoleLabel(entry.Role)
+					if entry.AgeGroup != "" {
+						role += " (" + entry.AgeGroup + ")"
+					}
+					parts = append(parts, entry.FullName+" · "+role+" · "+entry.Email+" · "+entry.Phone)
+				}
+				value = strings.Join(parts, "\n")
+			}
+		case "club_grounds":
+			entries, e := junior.ParseRegistrationGrounds(value, false)
+			if e == nil {
+				parts := []string{}
+				for _, entry := range entries {
+					line := entry.Name + " — " + entry.Address + ", " + entry.Postcode
+					if entry.LayoutNotes != "" {
+						line += " (" + entry.LayoutNotes + ")"
+					}
+					parts = append(parts, line)
+				}
+				value = strings.Join(parts, "\n")
 			}
 		}
 		if value == "" {
@@ -907,7 +1009,7 @@ func juniorRenderFormAnswer(w http.ResponseWriter, f junior.FormField, value str
 		star = " (required)"
 	}
 	fmt.Fprint(w, `<div class="mb-3">`)
-	if f.Type == "team_entries" {
+	if f.Type == "team_entries" || f.Type == "club_contacts" || f.Type == "club_grounds" {
 		fmt.Fprintf(w, `<fieldset><legend class="fs-6">%s%s</legend>`, escapeHTML(f.Label), star)
 	} else {
 		fmt.Fprintf(w, `<label class="form-label" for="%s">%s%s</label>`, escapeHTML(id), escapeHTML(f.Label), star)
@@ -934,6 +1036,51 @@ func juniorRenderFormAnswer(w http.ResponseWriter, f junior.FormField, value str
 				fmt.Fprintf(w, `<option%s>%s</option>`, sel, age)
 			}
 			fmt.Fprintf(w, `</select></label><label class="col">Requested grade<input class="form-control" name="team_%s_%d_grade" maxlength="100" value="%s"></label><label class="col">Geographical zone<input class="form-control" name="team_%s_%d_zone" maxlength="100" value="%s"></label><label class="col-12">Grading information (previous division, experience and playing strength)<textarea class="form-control" name="team_%s_%d_notes" maxlength="2000">%s</textarea></label></div>`, f.Key, i, escapeHTML(entry.RequestedGrade), f.Key, i, escapeHTML(entry.Zone), f.Key, i, escapeHTML(entry.GradingNotes))
+		}
+		fmt.Fprint(w, `</fieldset>`)
+	case "club_contacts":
+		entries, _ := junior.ParseRegistrationContacts(value, false)
+		fmt.Fprint(w, `<p>Enter your club's Junior Lead, Safeguarding Officer and age-group coaches. Leave unused rows blank. These contacts sync to your club record once approved by the league.</p>`)
+		rowsToShow := 6
+		if len(entries)+2 > rowsToShow {
+			rowsToShow = len(entries) + 2
+		}
+		if rowsToShow > junior.MaxRegistrationContacts {
+			rowsToShow = junior.MaxRegistrationContacts
+		}
+		for i := 0; i < rowsToShow; i++ {
+			var entry junior.RegistrationContactEntry
+			if i < len(entries) {
+				entry = entries[i]
+			}
+			fmt.Fprintf(w, `<div class="row g-2 mb-2 border rounded p-2"><label class="col-md-3">Contact %d name<input class="form-control" name="contact_%s_%d_name" maxlength="200" value="%s"></label><label class="col-md-3">Email<input class="form-control" type="email" name="contact_%s_%d_email" maxlength="254" value="%s"></label><label class="col-md-2">Phone<input class="form-control" name="contact_%s_%d_phone" maxlength="80" value="%s"></label><label class="col-md-2">Role<select class="form-select" name="contact_%s_%d_role"><option value="">Unused row</option>`, i+1, f.Key, i, escapeHTML(entry.FullName), f.Key, i, escapeHTML(entry.Email), f.Key, i, escapeHTML(entry.Phone), f.Key, i)
+			for _, role := range []struct{ key, label string }{{"junior_lead", "Junior Lead"}, {"safeguarding_officer", "Safeguarding Officer"}, {"coach", "Coach"}} {
+				sel := ""
+				if role.key == entry.Role {
+					sel = " selected"
+				}
+				fmt.Fprintf(w, `<option value="%s"%s>%s</option>`, role.key, sel, role.label)
+			}
+			fmt.Fprintf(w, `</select></label><label class="col-md-2">Coach age group<select class="form-select" name="contact_%s_%d_age"><option value="">Club-wide</option>`, f.Key, i)
+			for _, age := range []string{"U9", "U11", "U13", "U15", "U18"} {
+				sel := ""
+				if age == entry.AgeGroup {
+					sel = " selected"
+				}
+				fmt.Fprintf(w, `<option%s>%s</option>`, sel, age)
+			}
+			fmt.Fprint(w, `</select></label></div>`)
+		}
+		fmt.Fprint(w, `</fieldset>`)
+	case "club_grounds":
+		entries, _ := junior.ParseRegistrationGrounds(value, false)
+		fmt.Fprint(w, `<p>Enter up to five home grounds used for junior cricket. Include the full address, UK postcode and any pitch/layout notes. Leave unused rows blank.</p>`)
+		for i := 0; i < junior.MaxRegistrationGrounds; i++ {
+			var entry junior.RegistrationGroundEntry
+			if i < len(entries) {
+				entry = entries[i]
+			}
+			fmt.Fprintf(w, `<div class="row g-2 mb-2 border rounded p-2"><label class="col-md-4">Ground %d name<input class="form-control" name="ground_%s_%d_name" maxlength="200" value="%s"></label><label class="col-md-5">Address / site description<input class="form-control" name="ground_%s_%d_address" maxlength="500" value="%s"></label><label class="col-md-3">Postcode<input class="form-control" name="ground_%s_%d_postcode" maxlength="10" value="%s"></label><label class="col-12">Pitch / layout notes (optional)<input class="form-control" name="ground_%s_%d_notes" maxlength="500" value="%s" placeholder="e.g. 2 U11 pitches or 1 U15 pitch"></label></div>`, i+1, f.Key, i, escapeHTML(entry.Name), f.Key, i, escapeHTML(entry.Address), f.Key, i, escapeHTML(entry.Postcode), f.Key, i, escapeHTML(entry.LayoutNotes))
 		}
 		fmt.Fprint(w, `</fieldset>`)
 	case "long_text":

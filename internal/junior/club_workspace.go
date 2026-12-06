@@ -3,6 +3,8 @@ package junior
 import "context"
 
 type ClubWorkspace struct {
+	Onboarding   OnboardingState
+	Registration *RegistrationRecord
 	Forms        []FormAssignment
 	Competitions []Competition
 	Fixtures     []Fixture
@@ -20,6 +22,11 @@ func (s *Service) ClubWorkspace(ctx context.Context, p Principal, clubID int32, 
 	if err := Authorize(ctx, s.DB, p, clubID, false); err != nil {
 		return out, err
 	}
+	var err error
+	out.Onboarding, err = clubOnboardingState(ctx, s.DB, clubID)
+	if err != nil {
+		return out, err
+	}
 	p.ClubID = clubID
 	formScope := p
 	if p.AdminID > 0 {
@@ -32,6 +39,15 @@ func (s *Service) ClubWorkspace(ctx context.Context, p Principal, clubID int32, 
 	for _, f := range forms {
 		if seasonID == 0 || f.SeasonID == seasonID {
 			out.Forms = append(out.Forms, f)
+			if f.IsOnboarding && f.Status != "superseded" && out.Registration == nil {
+				copyAssign := f
+				rec := &RegistrationRecord{Assignment: &copyAssign}
+				if plan, approvedAt, e := s.RegistrationReceipt(ctx, formScope, f.ID); e == nil && plan != nil {
+					rec.Approval = plan
+					rec.ApprovedAt = approvedAt
+				}
+				out.Registration = rec
+			}
 		}
 	}
 	out.Competitions, err = s.ListCompetitions(ctx, p, seasonID)

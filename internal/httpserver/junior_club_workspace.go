@@ -26,7 +26,12 @@ func writeJuniorClubWorkspace(w http.ResponseWriter, r *http.Request, p junior.P
 		}
 		return juniorSeasonURL(r, href)
 	}
-	fmt.Fprint(w, `<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Club record sections"><a class="btn btn-outline-primary" href="#club-forms">Forms</a><a class="btn btn-outline-primary" href="#club-competitions">Competitions</a><a class="btn btn-outline-primary" href="#club-fixtures">Fixtures</a><a class="btn btn-outline-primary" href="#club-concessions">Concessions</a><a class="btn btn-outline-primary" href="#club-messages">Communications</a><a class="btn btn-outline-secondary" href="#junior-contacts">Contacts</a></nav>`)
+	fmt.Fprint(w, `<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Club record sections">`)
+	if data.Registration != nil {
+		fmt.Fprint(w, `<a class="btn btn-primary" href="#club-registration">Registration</a>`)
+	}
+	fmt.Fprint(w, `<a class="btn btn-outline-primary" href="#club-forms">Forms</a><a class="btn btn-outline-primary" href="#club-competitions">Competitions</a><a class="btn btn-outline-primary" href="#club-fixtures">Fixtures</a><a class="btn btn-outline-primary" href="#club-concessions">Concessions</a><a class="btn btn-outline-primary" href="#club-messages">Communications</a><a class="btn btn-outline-secondary" href="#junior-contacts">Contacts</a></nav>`)
+	juniorRenderRegistrationCard(w, r, p, clubID, seasonID, data)
 	fmt.Fprint(w, `<section class="card mb-4" id="club-forms"><div class="card-body"><h2 class="h4">Official forms</h2><ul class="list-group list-group-flush">`)
 	for _, f := range data.Forms {
 		href := path("forms")

@@ -216,6 +216,9 @@ func (s *Service) InviteLead(ctx context.Context, p Principal, clubID int32, ema
 	if err = Audit(ctx, tx, p, clubID, "access_invite", tokenID, "invited", map[string]any{"email": canonical, "replaces_membership_id": expected}); err != nil {
 		return err
 	}
+	if _, err = ensureOnboardingAssignedTx(ctx, tx, p, clubID); err != nil {
+		return err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}

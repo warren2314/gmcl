@@ -80,26 +80,43 @@ func (s *Server) juniorPageStart(w http.ResponseWriter, r *http.Request, title s
 		fmt.Fprint(w, `</nav>`)
 	} else {
 		base := "/junior"
+		state := juniorOnboardingForRequest(r)
 		if p.ReadOnly {
 			fmt.Fprint(w, `<div class="alert alert-info"><strong>View as Club — read-only staff preview.</strong> Your staff identity is retained. No club action or message can be submitted from this preview.</div>`)
 			base = fmt.Sprintf("/admin/juniors/clubs/%d/preview", p.ClubID)
-		}
-		fmt.Fprint(w, `<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Club portal">`)
-		for _, link := range []struct{ path, label string }{{"", "Club Home"}, {"contacts", "Contacts and teams"}, {"forms", "Official forms"}, {"fixtures", "Official fixtures"}, {"concessions", "Concessions"}, {"messages", "Messages"}} {
-			href := base
-			if link.path != "" {
-				if p.ReadOnly {
-					href += "?view=" + link.path
-				} else {
-					href += "/" + link.path
+			if s.DB != nil {
+				if previewState, err := junior.NewService(s.DB).ClubOnboardingState(r.Context(), p, p.ClubID); err == nil {
+					state = previewState
 				}
 			}
-			fmt.Fprintf(w, `<a class="btn btn-outline-secondary" href="%s">%s</a>`, escapeHTML(juniorSeasonURL(r, href)), link.label)
 		}
-		if !p.ReadOnly {
-			fmt.Fprintf(w, `<form method="POST" action="/junior/logout"><input type="hidden" name="csrf_token" value="%s"><button class="btn btn-outline-secondary">Sign out</button></form>`, escapeHTML(middleware.CSRFToken(r)))
+		if !p.ReadOnly && state.GateActive() {
+			fmt.Fprintf(w, `<nav class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4" aria-label="Club registration"><span class="badge text-bg-primary fs-6">Club registration required before portal access</span><form method="POST" action="/junior/logout"><input type="hidden" name="csrf_token" value="%s"><button class="btn btn-outline-secondary">Sign out</button></form></nav>`, escapeHTML(middleware.CSRFToken(r)))
+			fmt.Fprint(w, `<div class="alert alert-warning"><strong>Complete your club registration form first.</strong> Save a draft at any time, then submit your registration to unlock the rest of your junior club portal.</div>`)
+		} else {
+			if p.ReadOnly && state.GateActive() {
+				fmt.Fprintf(w, `<div class="alert alert-warning"><strong>Onboarding gate active for this club:</strong> the Junior Lead is currently redirected to <strong>%s</strong> until they submit it.</div>`, escapeHTML(state.FormTitle))
+			}
+			fmt.Fprint(w, `<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Club portal">`)
+			for _, link := range []struct{ path, label string }{{"", "Club Home"}, {"contacts", "Contacts and teams"}, {"forms", "Official forms"}, {"fixtures", "Official fixtures"}, {"concessions", "Concessions"}, {"messages", "Messages"}} {
+				href := base
+				if link.path != "" {
+					if p.ReadOnly {
+						href += "?view=" + link.path
+					} else {
+						href += "/" + link.path
+					}
+				}
+				fmt.Fprintf(w, `<a class="btn btn-outline-secondary" href="%s">%s</a>`, escapeHTML(juniorSeasonURL(r, href)), link.label)
+			}
+			if !p.ReadOnly {
+				fmt.Fprintf(w, `<form method="POST" action="/junior/logout"><input type="hidden" name="csrf_token" value="%s"><button class="btn btn-outline-secondary">Sign out</button></form>`, escapeHTML(middleware.CSRFToken(r)))
+			}
+			fmt.Fprint(w, `</nav>`)
+			if state.AwaitingReview() {
+				fmt.Fprintf(w, `<div class="alert alert-info"><strong>Registration submitted — awaiting league review.</strong> Your registration details are saved (Receipt %d). Team creation and editing stay read-only until league staff approve your registration.</div>`, state.SubmissionID)
+			}
 		}
-		fmt.Fprint(w, `</nav>`)
 	}
 	fmt.Fprintf(w, `<h1 class="h2 mb-3">%s</h1>`, escapeHTML(title))
 	if message := strings.TrimSpace(r.URL.Query().Get("success")); message != "" {

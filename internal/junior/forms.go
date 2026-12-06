@@ -40,6 +40,7 @@ type FormInput struct {
 	Title, Description             string
 	DueDate                        time.Time
 	RequiresReview                 bool
+	IsOnboarding                   bool
 	Fields                         []FormField
 	ClubIDs                        []int32
 }
@@ -48,6 +49,7 @@ type FormSummary struct {
 	Title, Season                                   string
 	Revision                                        int
 	DueDate                                         time.Time
+	IsOnboarding                                    bool
 	Outstanding, Overdue, RequiresReview, Completed int64
 }
 type FormAssignment struct {
@@ -57,6 +59,7 @@ type FormAssignment struct {
 	Revision, DraftRevision          int
 	DueDate                          time.Time
 	RequiresReview                   bool
+	IsOnboarding                     bool
 	Fields                           []FormField
 	Values                           map[string]string
 	SubmittedValues                  map[string]string
@@ -125,6 +128,8 @@ func ValidateFormFields(fields []FormField) error {
 	}
 	keys := map[string]bool{}
 	teamFields := 0
+	contactFields := 0
+	groundFields := 0
 	questions := 0
 	for _, f := range fields {
 		if !formKey.MatchString(f.Key) || keys[f.Key] || strings.TrimSpace(f.Label) == "" || len(f.Label) > 160 || strings.ContainsAny(f.Label, "\x00\r\n") {
@@ -146,6 +151,16 @@ func ValidateFormFields(fields []FormField) error {
 			teamFields++
 			if teamFields > 1 || !f.Required {
 				return fixtureValidation("use one required Team entries question per form")
+			}
+		case "club_contacts":
+			contactFields++
+			if contactFields > 1 {
+				return fixtureValidation("use at most one Club contacts question per form")
+			}
+		case "club_grounds":
+			groundFields++
+			if groundFields > 1 {
+				return fixtureValidation("use at most one Home grounds question per form")
 			}
 		case "text", "long_text", "email", "number", "date", "yes_no":
 		case "select":
@@ -178,7 +193,7 @@ func ValidateFormValues(fields []FormField, values map[string]string, complete b
 		allowed[f.Key] = true
 		value := strings.TrimSpace(values[f.Key])
 		limit := 4000
-		if f.Type == "team_entries" {
+		if f.Type == "team_entries" || f.Type == "club_contacts" || f.Type == "club_grounds" {
 			limit = 64 << 10
 		}
 		if len(values[f.Key]) > limit || strings.ContainsRune(values[f.Key], 0) {
@@ -194,6 +209,14 @@ func ValidateFormValues(fields []FormField, values map[string]string, complete b
 		switch f.Type {
 		case "team_entries":
 			if _, err := ParseTeamEntries(value, complete); err != nil {
+				return err
+			}
+		case "club_contacts":
+			if _, err := ParseRegistrationContacts(value, complete && f.Required); err != nil {
+				return err
+			}
+		case "club_grounds":
+			if _, err := ParseRegistrationGrounds(value, complete && f.Required); err != nil {
 				return err
 			}
 		case "email":
@@ -228,7 +251,7 @@ func ValidateFormValues(fields []FormField, values map[string]string, complete b
 }
 
 func (s *Service) PublishForm(ctx context.Context, p Principal, input FormInput) (int64, error) {
-	if HasTeamEntries(input.Fields) {
+	if input.IsOnboarding || HasTeamEntries(input.Fields) || HasClubContacts(input.Fields) || HasClubGrounds(input.Fields) {
 		input.RequiresReview = true
 	}
 	if p.AdminID < 1 || p.ReadOnly {
@@ -237,7 +260,11 @@ func (s *Service) PublishForm(ctx context.Context, p Principal, input FormInput)
 	if err := ValidateFormFields(input.Fields); err != nil {
 		return 0, err
 	}
-	if input.SeasonID < 1 || strings.TrimSpace(input.Title) == "" || len(input.Title) > 200 || FormTextLength(input.Description) > MaxFormTextLength || strings.ContainsAny(input.Title, "\x00\r\n") || strings.ContainsRune(input.Description, 0) || input.DueDate.IsZero() || len(input.ClubIDs) < 1 || len(input.ClubIDs) > 1000 {
+	minClubs := 1
+	if input.IsOnboarding {
+		minClubs = 0
+	}
+	if input.SeasonID < 1 || strings.TrimSpace(input.Title) == "" || len(input.Title) > 200 || FormTextLength(input.Description) > MaxFormTextLength || strings.ContainsAny(input.Title, "\x00\r\n") || strings.ContainsRune(input.Description, 0) || input.DueDate.IsZero() || len(input.ClubIDs) < minClubs || len(input.ClubIDs) > 1000 {
 		return 0, fmt.Errorf("%w: provide a season, title, deadline and target clubs", ErrValidation)
 	}
 	tx, err := s.DB.Begin(ctx)
@@ -258,9 +285,17 @@ func (s *Service) PublishForm(ctx context.Context, p Principal, input FormInput)
 	if !seasonOpen {
 		return 0, fmt.Errorf("%w: this junior season is closed", ErrValidation)
 	}
+	if input.IsOnboarding {
+		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("junior-onboarding-form:%d", input.SeasonID)); err != nil {
+			return 0, err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE junior_forms SET is_onboarding=false WHERE season_id=$1 AND is_onboarding AND id<>$2`, input.SeasonID, input.ID); err != nil {
+			return 0, err
+		}
+	}
 	id, revision := input.ID, 1
 	if id == 0 {
-		err = tx.QueryRow(ctx, "INSERT INTO junior_forms(season_id,title,created_by_admin_id) VALUES($1,$2,$3) RETURNING id", input.SeasonID, strings.TrimSpace(input.Title), p.AdminID).Scan(&id)
+		err = tx.QueryRow(ctx, "INSERT INTO junior_forms(season_id,title,is_onboarding,created_by_admin_id) VALUES($1,$2,$3,$4) RETURNING id", input.SeasonID, strings.TrimSpace(input.Title), input.IsOnboarding, p.AdminID).Scan(&id)
 	} else {
 		var current, season int64
 		err = tx.QueryRow(ctx, `SELECT COALESCE(current_version_id,0),season_id FROM junior_forms WHERE id=$1 FOR UPDATE`, id).Scan(&current, &season)
@@ -275,7 +310,7 @@ func (s *Service) PublishForm(ctx context.Context, p Principal, input FormInput)
 		}
 		err = tx.QueryRow(ctx, "SELECT COALESCE(MAX(revision),0)+1 FROM junior_form_versions WHERE form_id=$1", id).Scan(&revision)
 		if err == nil {
-			_, err = tx.Exec(ctx, "UPDATE junior_forms SET title=$2 WHERE id=$1", id, strings.TrimSpace(input.Title))
+			_, err = tx.Exec(ctx, "UPDATE junior_forms SET title=$2,is_onboarding=$3 WHERE id=$1", id, strings.TrimSpace(input.Title), input.IsOnboarding)
 		}
 	}
 	if err != nil {
@@ -295,28 +330,64 @@ func (s *Service) PublishForm(ctx context.Context, p Principal, input FormInput)
 	if err != nil {
 		return 0, err
 	}
+	var carryOverClubs []int32
+	if input.IsOnboarding && input.ID > 0 {
+		rows, e := tx.Query(ctx, "SELECT DISTINCT club_id FROM junior_form_assignments WHERE form_id=$1 AND status IN('assigned','returned') ORDER BY club_id", id)
+		if e != nil {
+			return 0, e
+		}
+		for rows.Next() {
+			var cid int32
+			if e = rows.Scan(&cid); e != nil {
+				rows.Close()
+				return 0, e
+			}
+			carryOverClubs = append(carryOverClubs, cid)
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return 0, e
+		}
+	}
 	_, err = tx.Exec(ctx, "UPDATE junior_form_assignments SET status='superseded' WHERE form_id=$1 AND status IN('assigned','returned')", id)
 	if err != nil {
 		return 0, err
 	}
 	unique := map[int32]bool{}
-	for _, clubID := range input.ClubIDs {
+	targetClubs := append([]int32{}, input.ClubIDs...)
+	for _, cid := range carryOverClubs {
+		targetClubs = append(targetClubs, cid)
+	}
+	assignedClubs := []int32{}
+	for _, clubID := range targetClubs {
 		if unique[clubID] {
 			continue
 		}
 		unique[clubID] = true
-		var active bool
-		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM junior_club_seasons WHERE club_id=$1 AND season_id=$2 AND state='active')", clubID, input.SeasonID).Scan(&active); err != nil {
-			return 0, err
-		}
-		if !active {
-			return 0, fmt.Errorf("%w: every target club must have active junior participation in this season", ErrValidation)
+		if input.IsOnboarding {
+			var validClub bool
+			if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM clubs c WHERE c.id=$1 AND NOT EXISTS(SELECT 1 FROM junior_club_status st WHERE st.club_id=c.id AND st.inactive))", clubID).Scan(&validClub); err != nil {
+				return 0, err
+			}
+			if !validClub {
+				return 0, fmt.Errorf("%w: target clubs must be valid non-inactive clubs", ErrValidation)
+			}
+		} else {
+			var active bool
+			if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM junior_club_seasons WHERE club_id=$1 AND season_id=$2 AND state='active')", clubID, input.SeasonID).Scan(&active); err != nil {
+				return 0, err
+			}
+			if !active {
+				return 0, fmt.Errorf("%w: every target club must have active junior participation in this season", ErrValidation)
+			}
 		}
 		if _, err = tx.Exec(ctx, "INSERT INTO junior_form_assignments(form_id,version_id,club_id) VALUES($1,$2,$3)", id, versionID, clubID); err != nil {
 			return 0, err
 		}
+		assignedClubs = append(assignedClubs, clubID)
 	}
-	if err = Audit(ctx, tx, p, 0, "form", id, "form_published", map[string]any{"version_id": versionID, "revision": revision, "clubs": input.ClubIDs}); err != nil {
+	if err = Audit(ctx, tx, p, 0, "form", id, "form_published", map[string]any{"version_id": versionID, "revision": revision, "is_onboarding": input.IsOnboarding, "clubs": assignedClubs}); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit(ctx)
@@ -330,7 +401,7 @@ func (s *Service) ListForms(ctx context.Context, p Principal, seasonID int64) ([
 	if err := Authorize(ctx, s.DB, p, clubID, false); err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.Query(ctx, `SELECT f.id,v.id,f.season_id,f.title,s.name,v.revision,v.due_date,
+	rows, err := s.DB.Query(ctx, `SELECT f.id,v.id,f.season_id,f.title,s.name,v.revision,v.due_date,f.is_onboarding,
  COUNT(a.id) FILTER(WHERE a.status IN('assigned','returned')),
  COUNT(a.id) FILTER(WHERE a.status IN('assigned','returned') AND v2.due_date<(now() AT TIME ZONE 'Europe/London')::date),
  COUNT(a.id) FILTER(WHERE a.status='submitted'),COUNT(a.id) FILTER(WHERE a.status='completed')
@@ -338,7 +409,7 @@ func (s *Service) ListForms(ctx context.Context, p Principal, seasonID int64) ([
  LEFT JOIN junior_form_assignments a ON a.form_id=f.id AND ($1::integer=0 OR a.club_id=$1)
  LEFT JOIN junior_form_versions v2 ON v2.id=a.version_id
  WHERE ($2::bigint=0 OR f.season_id=$2) AND ($1::integer=0 OR a.id IS NOT NULL)
- GROUP BY f.id,v.id,s.name ORDER BY v.published_at DESC,f.id DESC`, clubID, seasonID)
+ GROUP BY f.id,v.id,s.name ORDER BY f.is_onboarding DESC,v.published_at DESC,f.id DESC`, clubID, seasonID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +417,7 @@ func (s *Service) ListForms(ctx context.Context, p Principal, seasonID int64) ([
 	items := []FormSummary{}
 	for rows.Next() {
 		var f FormSummary
-		if err = rows.Scan(&f.ID, &f.VersionID, &f.SeasonID, &f.Title, &f.Season, &f.Revision, &f.DueDate, &f.Outstanding, &f.Overdue, &f.RequiresReview, &f.Completed); err != nil {
+		if err = rows.Scan(&f.ID, &f.VersionID, &f.SeasonID, &f.Title, &f.Season, &f.Revision, &f.DueDate, &f.IsOnboarding, &f.Outstanding, &f.Overdue, &f.RequiresReview, &f.Completed); err != nil {
 			return nil, err
 		}
 		items = append(items, f)
@@ -363,7 +434,7 @@ func (s *Service) FormAssignments(ctx context.Context, p Principal, formID int64
 		return nil, err
 	}
 	rows, err := s.DB.Query(ctx, `SELECT a.id,a.form_id,a.version_id,f.season_id,a.club_id,v.title,c.name,v.description,a.status,
- v.revision,COALESCE(d.revision,0),v.due_date,v.requires_review,v.fields,COALESCE(d.values,'{}'::jsonb),
+ v.revision,COALESCE(d.revision,0),v.due_date,v.requires_review,f.is_onboarding,v.fields,COALESCE(d.values,'{}'::jsonb),
  COALESCE(a.latest_submission_id,0),sub.submitted_at,COALESCE((SELECT reason FROM junior_form_reviews r WHERE r.assignment_id=a.id ORDER BY id DESC LIMIT 1),''),COALESCE(sub.values,'{}'::jsonb)
  FROM junior_form_assignments a JOIN junior_forms f ON f.id=a.form_id JOIN junior_form_versions v ON v.id=a.version_id
  JOIN clubs c ON c.id=a.club_id LEFT JOIN junior_form_drafts d ON d.assignment_id=a.id LEFT JOIN junior_form_submissions sub ON sub.id=a.latest_submission_id
@@ -377,7 +448,7 @@ func (s *Service) FormAssignments(ctx context.Context, p Principal, formID int64
 	for rows.Next() {
 		var a FormAssignment
 		var fields, values, submitted []byte
-		if err = rows.Scan(&a.ID, &a.FormID, &a.VersionID, &a.SeasonID, &a.ClubID, &a.Title, &a.Club, &a.Description, &a.Status, &a.Revision, &a.DraftRevision, &a.DueDate, &a.RequiresReview, &fields, &values, &a.SubmissionID, &a.SubmittedAt, &a.ReviewReason, &submitted); err != nil {
+		if err = rows.Scan(&a.ID, &a.FormID, &a.VersionID, &a.SeasonID, &a.ClubID, &a.Title, &a.Club, &a.Description, &a.Status, &a.Revision, &a.DraftRevision, &a.DueDate, &a.RequiresReview, &a.IsOnboarding, &fields, &values, &a.SubmissionID, &a.SubmittedAt, &a.ReviewReason, &submitted); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(fields, &a.Fields); err != nil {
@@ -430,10 +501,11 @@ func (s *Service) SaveFormResponse(ctx context.Context, p Principal, id int64, e
 	var clubID int32
 	var state string
 	var requiresReview bool
+	var isOnboarding bool
 	var fieldsRaw []byte
 	var currentSubmission int64
-	err = tx.QueryRow(ctx, `SELECT a.club_id,a.status,v.requires_review,v.fields,COALESCE(a.latest_submission_id,0)
- FROM junior_form_assignments a JOIN junior_form_versions v ON v.id=a.version_id WHERE a.id=$1 FOR UPDATE OF a`, id).Scan(&clubID, &state, &requiresReview, &fieldsRaw, &currentSubmission)
+	err = tx.QueryRow(ctx, `SELECT a.club_id,a.status,v.requires_review,f.is_onboarding,v.fields,COALESCE(a.latest_submission_id,0)
+ FROM junior_form_assignments a JOIN junior_forms f ON f.id=a.form_id JOIN junior_form_versions v ON v.id=a.version_id WHERE a.id=$1 FOR UPDATE OF a`, id).Scan(&clubID, &state, &requiresReview, &isOnboarding, &fieldsRaw, &currentSubmission)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -442,6 +514,15 @@ func (s *Service) SaveFormResponse(ctx context.Context, p Principal, id int64, e
 	}
 	if err = Authorize(ctx, tx, p, clubID, true); err != nil {
 		return 0, err
+	}
+	if !isOnboarding {
+		onboarding, err := clubOnboardingState(ctx, tx, clubID)
+		if err != nil {
+			return 0, err
+		}
+		if onboarding.GateActive() && onboarding.AssignmentID != id {
+			return 0, fmt.Errorf("%w: complete and submit your club registration form first", ErrForbidden)
+		}
 	}
 	raw, err := json.Marshal(values)
 	if err != nil {
@@ -468,7 +549,7 @@ func (s *Service) SaveFormResponse(ctx context.Context, p Principal, id int64, e
 	if err = json.Unmarshal(fieldsRaw, &fields); err != nil {
 		return 0, err
 	}
-	if HasTeamEntries(fields) {
+	if isOnboarding || HasTeamEntries(fields) || HasClubContacts(fields) || HasClubGrounds(fields) {
 		requiresReview = true
 	}
 	if err = ValidateFormValues(fields, values, submit); err != nil {
@@ -546,12 +627,16 @@ func (s *Service) ReviewForm(ctx context.Context, p Principal, assignmentID, sub
 	}
 	if action == "complete" {
 		var raw []byte
-		if err = tx.QueryRow(ctx, `SELECT v.fields FROM junior_form_versions v JOIN junior_form_assignments a ON a.version_id=v.id WHERE a.id=$1`, assignmentID).Scan(&raw); err != nil {
+		var isOnboarding bool
+		if err = tx.QueryRow(ctx, `SELECT v.fields,f.is_onboarding FROM junior_form_versions v JOIN junior_form_assignments a ON a.version_id=v.id JOIN junior_forms f ON f.id=a.form_id WHERE a.id=$1`, assignmentID).Scan(&raw, &isOnboarding); err != nil {
 			return err
 		}
 		var fields []FormField
 		if err = json.Unmarshal(raw, &fields); err != nil {
 			return err
+		}
+		if isOnboarding || HasClubContacts(fields) || HasClubGrounds(fields) {
+			return fixtureValidation("review the club registration sync preview before approving this form")
 		}
 		if HasTeamEntries(fields) {
 			return fixtureValidation("review the team allocation preview before approving this entry form")

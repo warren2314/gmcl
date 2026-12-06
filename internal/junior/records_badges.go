@@ -137,6 +137,15 @@ func (s *Service) SaveBadge(ctx context.Context, p Principal, clubID int32, orig
 	if err = Authorize(ctx, tx, p, clubID, true); err != nil {
 		return result, err
 	}
+	if p.AdminID == 0 {
+		state, err := clubOnboardingState(ctx, tx, clubID)
+		if err != nil {
+			return result, err
+		}
+		if state.GateActive() {
+			return result, fmt.Errorf("%w: complete and submit your club registration form first", ErrForbidden)
+		}
+	}
 	stored, media, extension, width, height, err := normaliseBadge(data)
 	if err != nil {
 		return result, err

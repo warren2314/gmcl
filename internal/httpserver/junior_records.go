@@ -424,8 +424,13 @@ func (s *Server) JuniorClubRecordSection(w http.ResponseWriter, r *http.Request,
 		fmt.Fprint(w, `</ul></details>`)
 	}
 	fmt.Fprint(w, `</div></section><section class="card mb-4" id="junior-teams"><div class="card-header">Permanent junior teams</div><div class="card-body"><p class="small text-muted">Competition entry is separate. Retired teams remain in history.</p>`)
+	teamsReadOnly := readOnly
+	if p.AdminID == 0 && juniorOnboardingForRequest(r).TeamsLocked() {
+		teamsReadOnly = true
+		fmt.Fprint(w, `<div class="alert alert-info py-2 small">Teams are read-only while your club registration is awaiting league review. Once approved by the league, you can manage teams here.</div>`)
+	}
 	for _, team := range profile.Teams {
-		if readOnly {
+		if teamsReadOnly {
 			fmt.Fprintf(w, `<p><strong>%s</strong> %s</p>`, escapeHTML(team.Name), map[bool]string{true: "(archived)", false: ""}[team.Archived])
 			continue
 		}
@@ -438,7 +443,7 @@ func (s *Server) JuniorClubRecordSection(w http.ResponseWriter, r *http.Request,
 	if len(profile.Teams) == 0 {
 		fmt.Fprint(w, `<p class="text-muted">No junior teams recorded.</p>`)
 	}
-	if !readOnly {
+	if !teamsReadOnly {
 		fmt.Fprintf(w, `<form method="POST" action="%s/teams" class="d-flex flex-wrap align-items-end gap-2 mt-3"><input type="hidden" name="csrf_token" value="%s"><input type="hidden" name="season_id" value="%d"><label>New team name<input class="form-control" name="name" maxlength="120" placeholder="U11 A" required></label><button class="btn btn-primary">Add junior team</button></form>`, base, csrf, profile.Season.ID)
 	}
 	fmt.Fprint(w, `</div></section><section class="card mb-4" id="junior-contacts"><div class="card-header">Adult contacts and dated roles</div><div class="card-body"><p class="small text-muted">Keep the Junior Lead, Safeguarding Officer and age-group coaches up to date. Coaches do not need portal accounts. League Admin manages portal access separately.</p>`)
