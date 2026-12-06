@@ -59,6 +59,8 @@ func (s *Server) juniorAdminRouter() http.Handler {
 	r.Post("/forms/assignments/{assignmentID}", s.handleJuniorFormAssignment())
 	r.Get("/forms/assignments/{assignmentID}/team-entry", s.handleJuniorTeamEntry())
 	r.Post("/forms/assignments/{assignmentID}/team-entry", s.handleJuniorTeamEntry())
+	r.Get("/forms/assignments/{assignmentID}/registration", s.handleJuniorRegistrationApproval())
+	r.Post("/forms/assignments/{assignmentID}/registration", s.handleJuniorRegistrationApproval())
 	r.Get("/competitions", s.handleJuniorCompetitions())
 	r.Get("/grounds", s.handleJuniorGrounds())
 	r.Post("/grounds", s.handleJuniorGrounds())
@@ -89,6 +91,7 @@ func (s *Server) juniorPortalRouter() http.Handler {
 	r.Post("/access", s.handleJuniorAccessPost())
 	r.Group(func(r chi.Router) {
 		r.Use(s.requireJuniorLead())
+		r.Use(s.requireJuniorOnboarding())
 		r.Get("/", s.handleJuniorClubProfile())
 		r.Post("/logout", s.handleJuniorLogout())
 		r.Get("/contacts", s.HandleJuniorPortalContacts())

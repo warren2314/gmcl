@@ -17,6 +17,7 @@ import (
 const juniorSessionCookie = "junior_sess"
 
 type juniorPrincipalContextKey struct{}
+type juniorOnboardingContextKey struct{}
 
 func juniorPrincipalForRequest(r *http.Request) junior.Principal {
 	if p, ok := r.Context().Value(juniorPrincipalContextKey{}).(junior.Principal); ok {
@@ -28,6 +29,14 @@ func juniorPrincipalForRequest(r *http.Request) junior.Principal {
 	}
 	return junior.Principal{}
 }
+
+func juniorOnboardingForRequest(r *http.Request) junior.OnboardingState {
+	if state, ok := r.Context().Value(juniorOnboardingContextKey{}).(junior.OnboardingState); ok {
+		return state
+	}
+	return junior.OnboardingState{}
+}
+
 func (s *Server) juniorPrincipal(r *http.Request) junior.Principal {
 	return juniorPrincipalForRequest(r)
 }
@@ -74,6 +83,37 @@ func (s *Server) requireJuniorLead() func(http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), juniorPrincipalContextKey{}, p)))
+		})
+	}
+}
+
+// requireJuniorOnboarding gates first-time club leads to their assigned season
+// registration form until they submit it. Once submitted, the portal opens with
+// teams held read-only until league staff approve the registration.
+func (s *Server) requireJuniorOnboarding() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := s.juniorPrincipal(r)
+			state, err := junior.NewService(s.DB).ClubOnboardingState(r.Context(), p, p.ClubID)
+			if err != nil {
+				juniorHTTPError(w, r, err)
+				return
+			}
+			ctx := context.WithValue(r.Context(), juniorOnboardingContextKey{}, state)
+			if state.GateActive() {
+				target := fmt.Sprintf("/junior/forms/%d", state.AssignmentID)
+				cleanPath := strings.TrimRight(r.URL.Path, "/")
+				allowed := (r.Method == http.MethodPost && cleanPath == "/junior/logout") || cleanPath == target
+				if !allowed {
+					if r.Method == http.MethodGet || r.Method == http.MethodHead {
+						http.Redirect(w, r, target, http.StatusSeeOther)
+						return
+					}
+					juniorHTTPError(w, r, junior.ErrForbidden)
+					return
+				}
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
@@ -199,7 +239,11 @@ func (s *Server) handleJuniorAccessPost() http.HandlerFunc {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: juniorSessionCookie, Value: grant.Token, Path: "/junior", Expires: grant.ExpiresAt, MaxAge: int(junior.SessionLifetime.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-		http.Redirect(w, r, "/junior", http.StatusSeeOther)
+		target := "/junior"
+		if state, err := junior.NewService(s.DB).ClubOnboardingState(r.Context(), grant.Principal, grant.Principal.ClubID); err == nil && state.GateActive() {
+			target = fmt.Sprintf("/junior/forms/%d", state.AssignmentID)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 	}
 }
 func (s *Server) handleJuniorLogout() http.HandlerFunc {

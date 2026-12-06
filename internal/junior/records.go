@@ -344,6 +344,15 @@ func (s *Service) SaveTeam(ctx context.Context, p Principal, in TeamInput) (int6
 	if err = Authorize(ctx, tx, p, in.ClubID, true); err != nil {
 		return 0, err
 	}
+	if p.AdminID == 0 {
+		state, err := clubOnboardingState(ctx, tx, in.ClubID)
+		if err != nil {
+			return 0, err
+		}
+		if state.TeamsLocked() {
+			return 0, fmt.Errorf("%w: teams are managed through your club registration form until the league approves it", ErrForbidden)
+		}
+	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || len(in.Name) > 120 || strings.IndexFunc(in.Name, unicode.IsControl) >= 0 {
 		return 0, fmt.Errorf("%w: enter a team name of at most 120 characters", ErrValidation)
@@ -434,6 +443,15 @@ func (s *Service) SaveContact(ctx context.Context, p Principal, in ContactInput)
 	if err = Authorize(ctx, tx, p, in.ClubID, true); err != nil {
 		return 0, err
 	}
+	if p.AdminID == 0 {
+		state, err := clubOnboardingState(ctx, tx, in.ClubID)
+		if err != nil {
+			return 0, err
+		}
+		if state.GateActive() {
+			return 0, fmt.Errorf("%w: complete and submit your club registration form first", ErrForbidden)
+		}
+	}
 	if err = validateRecordContact(&in); err != nil {
 		return 0, err
 	}
@@ -476,6 +494,15 @@ func (s *Service) EndContactRole(ctx context.Context, p Principal, clubID int32,
 	defer tx.Rollback(ctx)
 	if err = Authorize(ctx, tx, p, clubID, true); err != nil {
 		return err
+	}
+	if p.AdminID == 0 {
+		state, err := clubOnboardingState(ctx, tx, clubID)
+		if err != nil {
+			return err
+		}
+		if state.GateActive() {
+			return fmt.Errorf("%w: complete and submit your club registration form first", ErrForbidden)
+		}
 	}
 	var seasonID int64
 	var startsOn time.Time
