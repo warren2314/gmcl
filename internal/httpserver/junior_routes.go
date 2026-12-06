@@ -53,6 +53,8 @@ func (s *Server) juniorAdminRouter() http.Handler {
 	r.Post("/roster/{importID}/apply", s.HandleJuniorRosterApply())
 	r.Get("/forms", s.handleJuniorForms())
 	r.Post("/forms", s.handleJuniorForms())
+	r.Post("/forms/drafts/autosave", s.handleJuniorFormDraftAutosave())
+	r.Post("/forms/drafts/{draftID}/delete", s.handleJuniorFormDraftDelete())
 	r.Get("/forms/{formID}", s.handleJuniorForms())
 	r.Post("/forms/{formID}", s.handleJuniorForms())
 	r.Get("/forms/assignments/{assignmentID}", s.handleJuniorFormAssignment())
