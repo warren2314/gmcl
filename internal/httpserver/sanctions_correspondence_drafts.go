@@ -297,23 +297,23 @@ func defaultAdminResponseDraftViews(ref, teamName, publicSummary, allegedRulePar
 	return map[string]responseDraftView{
 		"response_request": {
 			kind:    "response_request",
-			subject: "Please respond: player eligibility query for " + teamName + " (" + ref + ")",
-			body: "Dear Club Secretary,\n\nGMCL is reviewing a possible player eligibility issue involving " + teamName + ".\n\n" +
-				"What we are asking about:\n\n" + publicSummary + "\n\n" +
+			subject: "Player Eligibility Query for " + teamName + " (" + ref + ")",
+			body: "Dear Club Secretary,\n\nA GMCL official is reviewing a possible player eligibility issue involving " + teamName + ".\n\n" +
+				"What we are asking:\n\n" + publicSummary + "\n\n" +
 				"Rule being checked:\n\n" + allegedRuleParagraph +
-				"\n\nNo decision has been made. Before GMCL reaches a decision, please tell us:\n" +
+				"\n\nNo decision has been made. Before we reach a decision, please tell us:\n" +
 				"- what happened and why the player appeared in this match;\n" +
 				"- whether the club believes the player was eligible, and why; and\n" +
 				"- any relevant permission, exemption or other circumstances we should consider.\n\n" +
-				"You can also upload supporting evidence. Please respond using this secure link:\n" +
+				"You can also upload supporting evidence. Please do so by responding using this secure link:\n" +
 				responseLinkPlaceholder + "\n\nPlease reply within seven days of this email being delivered. " +
 				"If no response is received, the investigation may continue using the available information, but no adverse decision is made automatically because the club did not reply.\n\n" +
 				"Case reference: " + ref + "\n\nRegards,\nGreater Manchester Cricket League",
 		},
 		"response_reminder": {
 			kind:    "response_reminder",
-			subject: "Reminder: player eligibility response due (" + ref + ")",
-			body: "Dear Club Secretary,\n\nThis is a reminder about GMCL's player eligibility query for " + teamName +
+			subject: "Reminder: Player Eligibility Response Due (" + ref + ")",
+			body: "Dear Club Secretary,\n\nThis is just a reminder regarding GMCL's player eligibility query for " + teamName +
 				". Your response for case " + ref + " is due in two days.\n\n" +
 				"No decision has been made. Please use the secure link to explain what happened, why the player appeared and any permission, exemption or evidence GMCL should consider:\n" +
 				responseLinkPlaceholder + "\n\nIf you have already responded, no further action is needed. No adverse decision is made automatically if the deadline passes.\n\n" +
