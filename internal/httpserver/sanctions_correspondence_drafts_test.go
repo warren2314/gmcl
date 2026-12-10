@@ -157,15 +157,35 @@ func TestDefaultAdminResponseDraftViewsExposeTemplates(t *testing.T) {
 		"Alleged rule under investigation: Rule 3.5 - Player eligibility",
 	)
 	request := views["response_request"]
-	for _, required := range []string{"GMCL-2026-0169", "Example CC First XI", "eligibility concern", "Rule 3.5", responseLinkPlaceholder, "seven days", "No decision has been made", "what happened and why the player appeared"} {
-		if !strings.Contains(request.subject+"\n"+request.body, required) {
-			t.Fatalf("response request template does not contain %q", required)
+	if want := "Player Eligibility Query for Example CC First XI (GMCL-2026-0169)"; request.subject != want {
+		t.Fatalf("response request subject = %q, want %q", request.subject, want)
+	}
+	for _, required := range []string{
+		"A GMCL official is reviewing a possible player eligibility issue involving Example CC First XI.",
+		"What we are asking:\n\nAn eligibility concern was reported.",
+		"Rule 3.5",
+		"No decision has been made. Before we reach a decision, please tell us:",
+		"what happened and why the player appeared",
+		"You can also upload supporting evidence. Please do so by responding using this secure link:\n" + responseLinkPlaceholder,
+		"seven days",
+		"Case reference: GMCL-2026-0169",
+	} {
+		if !strings.Contains(request.body, required) {
+			t.Errorf("response request body does not contain %q", required)
 		}
 	}
 	reminder := views["response_reminder"]
-	for _, required := range []string{"GMCL-2026-0169", responseLinkPlaceholder, "due in two days", "No adverse decision is made automatically"} {
-		if !strings.Contains(reminder.subject+"\n"+reminder.body, required) {
-			t.Fatalf("response reminder template does not contain %q", required)
+	if want := "Reminder: Player Eligibility Response Due (GMCL-2026-0169)"; reminder.subject != want {
+		t.Fatalf("response reminder subject = %q, want %q", reminder.subject, want)
+	}
+	for _, required := range []string{
+		"This is just a reminder regarding GMCL's player eligibility query for Example CC First XI.",
+		"Your response for case GMCL-2026-0169 is due in two days.",
+		responseLinkPlaceholder,
+		"No adverse decision is made automatically",
+	} {
+		if !strings.Contains(reminder.body, required) {
+			t.Errorf("response reminder body does not contain %q", required)
 		}
 	}
 }
