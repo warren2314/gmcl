@@ -173,56 +173,77 @@ func (s *Service) InviteLead(ctx context.Context, p Principal, clubID int32, ema
 	if err = Authorize(ctx, tx, p, clubID, true); err != nil {
 		return err
 	}
-	var id int32
-	if err = tx.QueryRow(ctx, `SELECT id FROM clubs WHERE id=$1 FOR UPDATE`, clubID).Scan(&id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	}
-	var accountID int64
-	if err = tx.QueryRow(ctx, `INSERT INTO junior_accounts(email) VALUES($1) ON CONFLICT(email) DO UPDATE SET email=EXCLUDED.email RETURNING id`, canonical).Scan(&accountID); err != nil {
-		return err
-	}
-	var active bool
-	if err = tx.QueryRow(ctx, `SELECT is_active FROM junior_accounts WHERE id=$1 FOR UPDATE`, accountID).Scan(&active); err != nil {
-		return err
-	}
-	if !active {
-		return ErrForbidden
-	}
-	var expected *int64
-	if err = tx.QueryRow(ctx, `SELECT id FROM junior_memberships WHERE club_id=$1 AND revoked_at IS NULL`, clubID).Scan(&expected); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	var recent bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM junior_access_tokens WHERE club_id=$1 AND purpose='invite' AND account_id=$2 AND created_at>now()-interval '1 minute' AND revoked_at IS NULL AND consumed_at IS NULL)`, clubID, accountID).Scan(&recent); err != nil {
-		return err
-	}
-	if recent {
-		return fmt.Errorf("%w: wait one minute before resending", ErrConflict)
-	}
-	if _, err = tx.Exec(ctx, `UPDATE junior_access_tokens SET revoked_at=now() WHERE club_id=$1 AND purpose='invite' AND consumed_at IS NULL AND revoked_at IS NULL`, clubID); err != nil {
-		return err
-	}
-	raw, hash, err := newAccessSecret()
+	tokenID, raw, err := inviteLeadTx(ctx, tx, p, clubID, canonical, 0)
 	if err != nil {
-		return err
-	}
-	var tokenID int64
-	if err = tx.QueryRow(ctx, `INSERT INTO junior_access_tokens(token_hash,purpose,account_id,club_id,expected_membership_id,created_by_admin_id,expires_at) VALUES($1,'invite',$2,$3,$4,$5,now()+interval '7 days') RETURNING id`, hash, accountID, clubID, expected, p.AdminID).Scan(&tokenID); err != nil {
-		return err
-	}
-	if err = Audit(ctx, tx, p, clubID, "access_invite", tokenID, "invited", map[string]any{"email": canonical, "replaces_membership_id": expected}); err != nil {
-		return err
-	}
-	if _, err = ensureOnboardingAssignedTx(ctx, tx, p, clubID); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
 	return s.deliverAccess(ctx, tokenID, canonical, "GMCL Junior Lead invitation", raw, clubID)
+}
+
+// inviteLeadTx creates a club-bound Junior Lead invitation inside the caller's
+// transaction and assigns the open season's onboarding form. The caller has
+// already authorised the action: either a member of staff (p.AdminID) or an
+// access request (requestID) whose email matched the club's recorded Junior
+// Lead contact or was approved by staff. The raw token must be delivered only
+// after the transaction commits.
+func inviteLeadTx(ctx context.Context, tx pgx.Tx, p Principal, clubID int32, canonical string, requestID int64) (int64, string, error) {
+	if p.AdminID <= 0 && requestID <= 0 {
+		return 0, "", ErrForbidden
+	}
+	var id int32
+	if err := tx.QueryRow(ctx, `SELECT id FROM clubs WHERE id=$1 FOR UPDATE`, clubID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, "", ErrNotFound
+		}
+		return 0, "", err
+	}
+	var accountID int64
+	if err := tx.QueryRow(ctx, `INSERT INTO junior_accounts(email) VALUES($1) ON CONFLICT(email) DO UPDATE SET email=EXCLUDED.email RETURNING id`, canonical).Scan(&accountID); err != nil {
+		return 0, "", err
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, `SELECT is_active FROM junior_accounts WHERE id=$1 FOR UPDATE`, accountID).Scan(&active); err != nil {
+		return 0, "", err
+	}
+	if !active {
+		return 0, "", ErrForbidden
+	}
+	var expected *int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM junior_memberships WHERE club_id=$1 AND revoked_at IS NULL`, clubID).Scan(&expected); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", err
+	}
+	var recent bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM junior_access_tokens WHERE club_id=$1 AND purpose='invite' AND account_id=$2 AND created_at>now()-interval '1 minute' AND revoked_at IS NULL AND consumed_at IS NULL)`, clubID, accountID).Scan(&recent); err != nil {
+		return 0, "", err
+	}
+	if recent {
+		return 0, "", fmt.Errorf("%w: wait one minute before resending", ErrConflict)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE junior_access_tokens SET revoked_at=now() WHERE club_id=$1 AND purpose='invite' AND consumed_at IS NULL AND revoked_at IS NULL`, clubID); err != nil {
+		return 0, "", err
+	}
+	raw, hash, err := newAccessSecret()
+	if err != nil {
+		return 0, "", err
+	}
+	var tokenID int64
+	if err = tx.QueryRow(ctx, `INSERT INTO junior_access_tokens(token_hash,purpose,account_id,club_id,expected_membership_id,created_by_admin_id,access_request_id,expires_at) VALUES($1,'invite',$2,$3,$4,NULLIF($5,0),NULLIF($6,0),now()+interval '7 days') RETURNING id`, hash, accountID, clubID, expected, p.AdminID, requestID).Scan(&tokenID); err != nil {
+		return 0, "", err
+	}
+	metadata := map[string]any{"email": canonical, "replaces_membership_id": expected}
+	if requestID > 0 {
+		metadata["access_request_id"] = requestID
+	}
+	if err = Audit(ctx, tx, p, clubID, "access_invite", tokenID, "invited", metadata); err != nil {
+		return 0, "", err
+	}
+	if _, err = ensureOnboardingAssignedTx(ctx, tx, p, clubID); err != nil {
+		return 0, "", err
+	}
+	return tokenID, raw, nil
 }
 
 func (s *Service) RevokeLead(ctx context.Context, p Principal, clubID int32, membershipID int64) error {

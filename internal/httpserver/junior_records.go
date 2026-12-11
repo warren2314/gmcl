@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -333,6 +334,18 @@ func (s *Server) handleJuniorRecordContactSave() http.HandlerFunc {
 			}
 		}
 		_, err = junior.NewService(s.DB).SaveContact(r.Context(), s.juniorPrincipal(r), in)
+		// The first-time contacts step keeps the Junior Lead on that page, so
+		// they can add several people and then carry on into the portal.
+		if s.juniorPrincipal(r).AdminID == 0 && r.FormValue("return_to") == "welcome" {
+			if err != nil && (errors.Is(err, junior.ErrValidation) || errors.Is(err, junior.ErrConflict)) {
+				http.Redirect(w, r, "/junior/welcome?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			if err == nil {
+				http.Redirect(w, r, "/junior/welcome?success="+url.QueryEscape(fmt.Sprintf("%s added. Add someone else, or continue to your club portal.", strings.TrimSpace(in.FullName))), http.StatusSeeOther)
+				return
+			}
+		}
 		if err != nil {
 			juniorHTTPError(w, r, err)
 			return
@@ -486,7 +499,16 @@ func (s *Server) JuniorClubRecordSection(w http.ResponseWriter, r *http.Request,
 }
 
 func writeJuniorContactForm(w http.ResponseWriter, csrf, base string, profile junior.ClubProfile, contact junior.Contact, today string) {
+	writeJuniorContactFormReturning(w, csrf, base, profile, contact, today, "")
+}
+
+// writeJuniorContactFormReturning renders the contact form; returnTo names the
+// page to come back to after saving (empty for the usual contacts page).
+func writeJuniorContactFormReturning(w http.ResponseWriter, csrf, base string, profile junior.ClubProfile, contact junior.Contact, today, returnTo string) {
 	fmt.Fprintf(w, `<form method="POST" action="%s/contacts" class="mt-3"><input type="hidden" name="csrf_token" value="%s"><input type="hidden" name="season_id" value="%d">`, base, csrf, profile.Season.ID)
+	if returnTo != "" {
+		fmt.Fprintf(w, `<input type="hidden" name="return_to" value="%s">`, escapeHTML(returnTo))
+	}
 	if contact.ID > 0 {
 		fmt.Fprintf(w, `<input type="hidden" name="contact_id" value="%d">`, contact.ID)
 	}

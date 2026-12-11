@@ -184,8 +184,8 @@ func TestJuniorOnboardingEndToEndPostgres(t *testing.T) {
 		"team_question_4_0_notes":      {"Strong squad"},
 	}
 	subResp := juniorPortalTestRequest(t, router, grant, "POST", formPath, submitForm)
-	if subResp.Code != http.StatusSeeOther {
-		t.Fatalf("club registration submit failed: %d %s", subResp.Code, subResp.Body.String())
+	if subResp.Code != http.StatusSeeOther || subResp.Header().Get("Location") != "/junior/welcome" {
+		t.Fatalf("club registration submit should open the contacts step: %d -> %s %s", subResp.Code, subResp.Header().Get("Location"), subResp.Body.String())
 	}
 
 	// 7. After submission: portal unlocks with Awaiting review banner, saved details visible,

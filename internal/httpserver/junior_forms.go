@@ -1058,6 +1058,12 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 				juniorHTTPError(w, r, err)
 				return
 			}
+			// After a first-time registration, take the Junior Lead to the
+			// optional contacts step before they enter the club portal.
+			if p.AdminID == 0 && assignment.IsOnboarding && r.FormValue("action") == "submit" {
+				http.Redirect(w, r, "/junior/welcome", http.StatusSeeOther)
+				return
+			}
 			http.Redirect(w, r, juniorFormLink(p, id)+"?success="+url.QueryEscape("Saved. Any submitted response has a permanent receipt below."), http.StatusSeeOther)
 			return
 		}

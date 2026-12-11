@@ -106,3 +106,12 @@ func (s *Service) deliverAccess(ctx context.Context, tokenID int64, to, subject,
 	}
 	return nil
 }
+
+// RegisterURL is the public self-service register page as clubs should see
+// it, using the configured HTTPS origin when one is set.
+func RegisterURL() string {
+	if base, err := accessBaseURL(); err == nil {
+		return base + "/junior/register"
+	}
+	return "/junior/register"
+}
