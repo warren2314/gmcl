@@ -40,6 +40,15 @@ func Seed(ctx context.Context, pool *db.Pool, password string) (State, error) {
 	if database != "gmcl_junior_demo" {
 		return out, fmt.Errorf("demo seed requires the dedicated gmcl_junior_demo database")
 	}
+	// The demo uses fictional venues only. Remove the real league grounds that
+	// the shared migrations import, unless something in the demo already uses one.
+	if _, err := pool.Exec(ctx, `DELETE FROM grounds g WHERE g.source LIKE 'GMCL grounds list%'
+		AND NOT EXISTS(SELECT 1 FROM junior_fixtures f WHERE f.ground_id=g.id)
+		AND NOT EXISTS(SELECT 1 FROM junior_publication_fixtures f WHERE f.ground_id=g.id)
+		AND NOT EXISTS(SELECT 1 FROM junior_publication_ground_links l WHERE l.ground_id=g.id)
+		AND NOT EXISTS(SELECT 1 FROM junior_external_ground_bookings b WHERE b.ground_id=g.id)`); err != nil {
+		return out, err
+	}
 	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS junior_demo_state(singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), state jsonb NOT NULL)`); err != nil {
 		return out, err
 	}

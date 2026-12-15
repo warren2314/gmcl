@@ -10,6 +10,7 @@ type ClubWorkspace struct {
 	Fixtures     []Fixture
 	Concessions  []Concession
 	Messages     []MessageSummary
+	Grounds      []Ground
 }
 
 // ClubWorkspace joins existing authoritative read paths with an explicit club
@@ -23,6 +24,9 @@ func (s *Service) ClubWorkspace(ctx context.Context, p Principal, clubID int32, 
 		return out, err
 	}
 	var err error
+	if out.Grounds, err = s.ClubGrounds(ctx, p, clubID); err != nil {
+		return out, err
+	}
 	out.Onboarding, err = clubOnboardingState(ctx, s.DB, clubID)
 	if err != nil {
 		return out, err

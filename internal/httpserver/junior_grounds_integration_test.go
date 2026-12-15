@@ -118,7 +118,7 @@ func TestJuniorGroundsWorkflowPostgres(t *testing.T) {
 	router := chi.NewRouter()
 	router.Mount("/admin", server.adminRouter())
 	page := adminWorkspaceHandlerRequest(t, router, p.AdminID, "GET", "/admin/juniors/grounds", nil)
-	if page.Code != 200 || !strings.Contains(page.Body.String(), "Permitted layouts") {
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "Junior layouts (optional)") {
 		t.Fatalf("grounds page %d: %s", page.Code, page.Body.String())
 	}
 	page = adminWorkspaceHandlerRequest(t, router, p.AdminID, "GET", fmt.Sprintf("/admin/juniors/competitions/%d", one), nil)

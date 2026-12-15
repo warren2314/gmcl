@@ -492,7 +492,7 @@ func (s *Service) registrationPlan(ctx context.Context, tx pgx.Tx, p Principal, 
 			item := RegistrationGroundPlan{RegistrationGroundEntry: g}
 			var existingID int64
 			var existingName string
-			err = tx.QueryRow(ctx, `SELECT id,name FROM junior_grounds WHERE lower(regexp_replace(btrim(address),'\s+',' ','g'))=lower(regexp_replace(btrim($1),'\s+',' ','g')) AND postcode=$2 ORDER BY id LIMIT 1`, g.Address, g.Postcode).Scan(&existingID, &existingName)
+			err = tx.QueryRow(ctx, `SELECT id,name FROM grounds WHERE lower(regexp_replace(btrim(address),'\s+',' ','g'))=lower(regexp_replace(btrim($1),'\s+',' ','g')) AND postcode=$2 ORDER BY id LIMIT 1`, g.Address, g.Postcode).Scan(&existingID, &existingName)
 			if err == nil {
 				item.GroundID = existingID
 				item.Save = false
@@ -734,7 +734,7 @@ func (s *Service) ApproveRegistration(ctx context.Context, p Principal, assignme
 				source = source[:500]
 			}
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO junior_grounds(name,address,postcode,source,layouts,updated_by_admin_id) VALUES($1,$2,$3,$4,$5::jsonb,$6) RETURNING id`, g.Name, g.Address, g.Postcode, source, string(rawLayouts), p.AdminID).Scan(&g.GroundID)
+		err = tx.QueryRow(ctx, `INSERT INTO grounds(name,address,postcode,source,layouts,updated_by_admin_id) VALUES($1,$2,$3,$4,$5::jsonb,$6) RETURNING id`, g.Name, g.Address, g.Postcode, source, string(rawLayouts), p.AdminID).Scan(&g.GroundID)
 		if err != nil {
 			return recordsError(err)
 		}
