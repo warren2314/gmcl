@@ -607,7 +607,7 @@ func (s *Service) PublishFixtures(ctx context.Context, p Principal, id, expected
 	if err != nil {
 		return 0, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO junior_publication_fixtures(publication_id,fixture_id,home_team_id,away_team_id,match_date,start_time,ground_name,ground_id,ground_postcode,ground_address) SELECT $2,f.id,f.home_team_id,f.away_team_id,f.match_date,f.start_time,COALESCE(g.name,f.ground_name),f.ground_id,COALESCE(g.postcode,''),COALESCE(g.address,'') FROM junior_fixtures f LEFT JOIN junior_grounds g ON g.id=f.ground_id WHERE f.competition_id=$1 AND NOT f.retired`, id, publicationID)
+	_, err = tx.Exec(ctx, `INSERT INTO junior_publication_fixtures(publication_id,fixture_id,home_team_id,away_team_id,match_date,start_time,ground_name,ground_id,ground_postcode,ground_address) SELECT $2,f.id,f.home_team_id,f.away_team_id,f.match_date,f.start_time,COALESCE(g.name,f.ground_name),f.ground_id,COALESCE(g.postcode,''),COALESCE(g.address,'') FROM junior_fixtures f LEFT JOIN grounds g ON g.id=f.ground_id WHERE f.competition_id=$1 AND NOT f.retired`, id, publicationID)
 	if err != nil {
 		return 0, err
 	}

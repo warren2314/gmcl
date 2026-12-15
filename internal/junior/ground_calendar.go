@@ -44,7 +44,7 @@ func (s *Service) SaveExternalGroundBooking(ctx context.Context, p Principal, b 
 	}
 	defer tx.Rollback(ctx)
 	var valid bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM junior_grounds WHERE id=$1 AND NOT archived)`, b.GroundID).Scan(&valid); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM grounds WHERE id=$1 AND NOT archived)`, b.GroundID).Scan(&valid); err != nil {
 		return 0, err
 	}
 	if !valid {
@@ -87,7 +87,7 @@ func (s *Service) CancelExternalGroundBooking(ctx context.Context, p Principal, 
 	return tx.Commit(ctx)
 }
 func loadExternalGroundBookings(ctx context.Context, q DBTX) ([]Fixture, error) {
-	rows, err := q.Query(ctx, `SELECT b.id,b.ground_id,b.title,b.category,b.match_date::text,b.start_time,b.duration_minutes,g.name,g.postcode,g.address,b.source FROM junior_external_ground_bookings b JOIN junior_grounds g ON g.id=b.ground_id WHERE NOT b.cancelled ORDER BY b.match_date,b.start_time,b.id`)
+	rows, err := q.Query(ctx, `SELECT b.id,b.ground_id,b.title,b.category,b.match_date::text,b.start_time,b.duration_minutes,g.name,g.postcode,g.address,b.source FROM junior_external_ground_bookings b JOIN grounds g ON g.id=b.ground_id WHERE NOT b.cancelled ORDER BY b.match_date,b.start_time,b.id`)
 	if err != nil {
 		return nil, err
 	}

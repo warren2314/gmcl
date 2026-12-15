@@ -24,6 +24,7 @@ type juniorFixtureSeed struct {
 
 func seedJuniorFixtureProgramme(t *testing.T, ctx context.Context, pool *db.Pool) juniorFixtureSeed {
 	t.Helper()
+	clearImportedLeagueGrounds(t, ctx, pool)
 	admin, a, b := seedJuniorAccessAdminClub(t, ctx, pool)
 	seed := juniorFixtureSeed{Admin: junior.Principal{AdminID: admin}, Clubs: []int32{a, b}}
 	var third int32

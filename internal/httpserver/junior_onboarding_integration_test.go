@@ -19,6 +19,7 @@ import (
 
 func TestJuniorOnboardingEndToEndPostgres(t *testing.T) {
 	ctx, pool := newAdminWorkspaceMigratedDB(t)
+	clearImportedLeagueGrounds(t, ctx, pool)
 	t.Setenv("ADMIN_SESSION_SECRET", "synthetic-onboarding-test-secret")
 	t.Setenv("SUPER_ADMIN_EMAILS", "")
 	t.Setenv("JUNIOR_PORTAL_ENABLED", "true")

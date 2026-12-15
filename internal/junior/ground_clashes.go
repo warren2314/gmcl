@@ -34,6 +34,7 @@ func CheckGroundLayouts(own, other []Fixture) []FixtureIssue {
 	}
 	groups := map[string][]booking{}
 	savedOwnDates := map[string]bool{}
+	unconfirmed := map[int64]bool{}
 	for _, f := range own {
 		if f.GroundID > 0 {
 			savedOwnDates[f.MatchDate] = true
@@ -50,6 +51,10 @@ func CheckGroundLayouts(own, other []Fixture) []FixtureIssue {
 		}
 		if ours && f.GroundArchived {
 			issues = append(issues, FixtureIssue{"archived_ground", "Ground is archived: " + f.GroundName + " " + f.GroundPostcode + ". Choose an active venue before publication.", true})
+		}
+		if ours && len(f.GroundLayouts) == 0 && !unconfirmed[f.GroundID] {
+			unconfirmed[f.GroundID] = true
+			issues = append(issues, FixtureIssue{"layouts_unconfirmed", "Junior layouts are not confirmed for " + f.GroundName + " " + f.GroundPostcode + ", so it is treated as one game at a time. Add layouts under Grounds and clashes if it can host more.", false})
 		}
 		startTime, err := time.Parse("15:04", f.StartTime)
 		if err != nil {
@@ -129,7 +134,9 @@ func CheckGroundLayouts(own, other []Fixture) []FixtureIssue {
 					break
 				}
 			}
-			if counts["External"] > 0 {
+			// External bookings take the whole ground, and so does a ground
+			// whose junior layouts have not been confirmed.
+			if counts["External"] > 0 || len(venue.GroundLayouts) == 0 {
 				fits = len(active) == 1
 			}
 			if fits {
@@ -140,7 +147,11 @@ func CheckGroundLayouts(own, other []Fixture) []FixtureIssue {
 			if counts["External"] > 0 {
 				advice = "The external booking reserves the whole ground. Change the fixture time or venue, or correct the external booking."
 			}
-			message := fmt.Sprintf("GROUND CLASH — %s (%s), %s %02d:%02d–%02d:%02d. Cannot fit together: %s. Allowed layouts: %s. %s", venue.GroundName, venue.GroundPostcode, venue.MatchDate, start/60, start%60, end/60, end%60, strings.Join(labels, "; "), GroundLayoutsText(venue.GroundLayouts), advice)
+			allowed := GroundLayoutsText(venue.GroundLayouts)
+			if allowed == "" {
+				allowed = "not confirmed yet, so one game at a time"
+			}
+			message := fmt.Sprintf("GROUND CLASH — %s (%s), %s %02d:%02d–%02d:%02d. Cannot fit together: %s. Allowed layouts: %s. %s", venue.GroundName, venue.GroundPostcode, venue.MatchDate, start/60, start%60, end/60, end%60, strings.Join(labels, "; "), allowed, advice)
 			issues = append(issues, FixtureIssue{"ground_clash", message, true})
 		}
 	}

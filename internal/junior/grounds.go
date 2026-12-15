@@ -14,11 +14,31 @@ import (
 // One row describes one physically possible simultaneous layout. Rows are
 // alternatives, never independent age limits that can be added together.
 type GroundLayout map[string]int
+
+// A Ground is a physical venue in the league-wide grounds directory. Junior,
+// senior and women's fixtures can all use it. Junior layouts are optional: a
+// ground without confirmed layouts is treated as one game at a time.
 type Ground struct {
 	ID, Revision                    int64
 	Name, Address, Postcode, Source string
 	Layouts                         []GroundLayout
 	Archived, RulesConfirmed        bool
+	GroundDetails
+	// Clubs that play at this ground. Filled when listing grounds.
+	Clubs []GroundClub
+}
+
+// GroundDetails holds the directory information from the league grounds list.
+type GroundDetails struct {
+	Code, LocalName, Area, Borough, Phone string
+	MapsURL, W3WAccess, W3WEntrance       string
+	ParkingOffSite                        string
+	ParkingOnSite, InLeagueUse            *bool
+}
+
+type GroundClub struct {
+	ID   int32
+	Name string
 }
 
 var GroundAges = []string{"U9", "U11", "U13", "U15", "U18"}
@@ -49,8 +69,12 @@ func validateGround(g *Ground) error {
 	if g.Name == "" || len(g.Name) > 200 || g.Address == "" || len(g.Address) > 500 || g.Source == "" || len(g.Source) > 500 || strings.IndexFunc(g.Name+g.Address+g.Source, unicode.IsControl) >= 0 || !g.RulesConfirmed {
 		return fixtureValidation("provide a ground name, address, verification/source note and confirmed layouts")
 	}
-	if len(g.Layouts) < 1 || len(g.Layouts) > 8 {
-		return fixtureValidation("add one to eight permitted layouts")
+	// No layouts means "one game at a time" until junior layouts are confirmed.
+	if len(g.Layouts) > 8 {
+		return fixtureValidation("add up to eight permitted layouts")
+	}
+	if err := validateGroundDetails(&g.GroundDetails); err != nil {
+		return err
 	}
 	for _, layout := range g.Layouts {
 		total := 0
@@ -72,20 +96,32 @@ func validateGround(g *Ground) error {
 	}
 	return nil
 }
+
+const groundColumns = `g.id,g.revision,g.name,g.address,g.postcode,g.source,g.layouts,g.archived,COALESCE(g.code,''),g.local_name,g.area,g.borough,g.phone,g.maps_url,g.w3w_access,g.w3w_entrance,g.parking_on_site,g.parking_off_site,g.in_league_use`
+
+func scanGround(rows pgx.Rows) (Ground, error) {
+	var g Ground
+	var raw []byte
+	d := &g.GroundDetails
+	if err := rows.Scan(&g.ID, &g.Revision, &g.Name, &g.Address, &g.Postcode, &g.Source, &raw, &g.Archived, &d.Code, &d.LocalName, &d.Area, &d.Borough, &d.Phone, &d.MapsURL, &d.W3WAccess, &d.W3WEntrance, &d.ParkingOnSite, &d.ParkingOffSite, &d.InLeagueUse); err != nil {
+		return g, err
+	}
+	if err := json.Unmarshal(raw, &g.Layouts); err != nil {
+		return g, err
+	}
+	return g, nil
+}
+
 func loadGrounds(ctx context.Context, q DBTX) ([]Ground, error) {
-	rows, err := q.Query(ctx, `SELECT id,revision,name,address,postcode,source,layouts,archived FROM junior_grounds ORDER BY name,address,id`)
+	rows, err := q.Query(ctx, `SELECT `+groundColumns+` FROM grounds g ORDER BY g.name,g.address,g.id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []Ground{}
 	for rows.Next() {
-		var g Ground
-		var raw []byte
-		if err = rows.Scan(&g.ID, &g.Revision, &g.Name, &g.Address, &g.Postcode, &g.Source, &raw, &g.Archived); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(raw, &g.Layouts); err != nil {
+		g, err := scanGround(rows)
+		if err != nil {
 			return nil, err
 		}
 		items = append(items, g)
@@ -99,7 +135,11 @@ func (s *Service) Grounds(ctx context.Context, p Principal) ([]Ground, error) {
 	if err := Authorize(ctx, s.DB, p, 0, false); err != nil {
 		return nil, err
 	}
-	return loadGrounds(ctx, s.DB)
+	grounds, err := loadGrounds(ctx, s.DB)
+	if err != nil {
+		return nil, err
+	}
+	return grounds, attachGroundClubs(ctx, s.DB, grounds)
 }
 func (s *Service) SaveGround(ctx context.Context, p Principal, g Ground) (int64, error) {
 	if p.AdminID < 1 || p.ReadOnly {
@@ -117,11 +157,12 @@ func (s *Service) SaveGround(ctx context.Context, p Principal, g Ground) (int64,
 	if err != nil {
 		return 0, err
 	}
+	d := g.GroundDetails
 	if g.ID == 0 {
-		err = tx.QueryRow(ctx, `INSERT INTO junior_grounds(name,address,postcode,source,layouts,archived,updated_by_admin_id) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7) RETURNING id`, g.Name, g.Address, g.Postcode, g.Source, string(raw), g.Archived, p.AdminID).Scan(&g.ID)
+		err = tx.QueryRow(ctx, `INSERT INTO grounds(name,address,postcode,source,layouts,archived,updated_by_admin_id,code,local_name,area,borough,phone,maps_url,w3w_access,w3w_entrance,parking_on_site,parking_off_site,in_league_use) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,NULLIF($8,''),$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`, g.Name, g.Address, g.Postcode, g.Source, string(raw), g.Archived, p.AdminID, d.Code, d.LocalName, d.Area, d.Borough, d.Phone, d.MapsURL, d.W3WAccess, d.W3WEntrance, d.ParkingOnSite, d.ParkingOffSite, d.InLeagueUse).Scan(&g.ID)
 	} else {
 		var id int64
-		err = tx.QueryRow(ctx, `UPDATE junior_grounds SET name=$3,address=$4,postcode=$5,source=$6,layouts=$7::jsonb,archived=$8,revision=revision+1,updated_by_admin_id=$9,updated_at=now() WHERE id=$1 AND revision=$2 RETURNING id`, g.ID, g.Revision, g.Name, g.Address, g.Postcode, g.Source, string(raw), g.Archived, p.AdminID).Scan(&id)
+		err = tx.QueryRow(ctx, `UPDATE grounds SET name=$3,address=$4,postcode=$5,source=$6,layouts=$7::jsonb,archived=$8,revision=revision+1,updated_by_admin_id=$9,updated_at=now(),code=NULLIF($10,''),local_name=$11,area=$12,borough=$13,phone=$14,maps_url=$15,w3w_access=$16,w3w_entrance=$17,parking_on_site=$18,parking_off_site=$19,in_league_use=$20 WHERE id=$1 AND revision=$2 RETURNING id`, g.ID, g.Revision, g.Name, g.Address, g.Postcode, g.Source, string(raw), g.Archived, p.AdminID, d.Code, d.LocalName, d.Area, d.Borough, d.Phone, d.MapsURL, d.W3WAccess, d.W3WEntrance, d.ParkingOnSite, d.ParkingOffSite, d.InLeagueUse).Scan(&id)
 		if err == pgx.ErrNoRows {
 			return 0, ErrConflict
 		}
@@ -146,7 +187,7 @@ func (s *Service) LinkPublishedGround(ctx context.Context, p Principal, publicat
 	}
 	defer tx.Rollback(ctx)
 	var valid bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM junior_publication_fixtures f JOIN junior_competitions c ON c.current_publication_id=f.publication_id JOIN junior_grounds g ON g.id=$3 AND NOT g.archived WHERE f.publication_id=$1 AND f.fixture_id=$2 AND f.ground_id IS NULL)`, publication, fixture, ground).Scan(&valid)
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM junior_publication_fixtures f JOIN junior_competitions c ON c.current_publication_id=f.publication_id JOIN grounds g ON g.id=$3 AND NOT g.archived WHERE f.publication_id=$1 AND f.fixture_id=$2 AND f.ground_id IS NULL)`, publication, fixture, ground).Scan(&valid)
 	if err != nil {
 		return err
 	}

@@ -30,7 +30,7 @@ func writeJuniorClubWorkspace(w http.ResponseWriter, r *http.Request, p junior.P
 	if data.Registration != nil {
 		fmt.Fprint(w, `<a class="btn btn-primary" href="#club-registration">Registration</a>`)
 	}
-	fmt.Fprint(w, `<a class="btn btn-outline-primary" href="#club-forms">Forms</a><a class="btn btn-outline-primary" href="#club-competitions">Competitions</a><a class="btn btn-outline-primary" href="#club-fixtures">Fixtures</a><a class="btn btn-outline-primary" href="#club-concessions">Concessions</a><a class="btn btn-outline-primary" href="#club-messages">Communications</a><a class="btn btn-outline-secondary" href="#junior-contacts">Contacts</a></nav>`)
+	fmt.Fprint(w, `<a class="btn btn-outline-primary" href="#club-forms">Forms</a><a class="btn btn-outline-primary" href="#club-competitions">Competitions</a><a class="btn btn-outline-primary" href="#club-fixtures">Fixtures</a><a class="btn btn-outline-primary" href="#club-grounds">Grounds</a><a class="btn btn-outline-primary" href="#club-concessions">Concessions</a><a class="btn btn-outline-primary" href="#club-messages">Communications</a><a class="btn btn-outline-secondary" href="#junior-contacts">Contacts</a></nav>`)
 	juniorRenderRegistrationCard(w, r, p, clubID, seasonID, data)
 	fmt.Fprint(w, `<section class="card mb-4" id="club-forms"><div class="card-body"><h2 class="h4">Official forms</h2><ul class="list-group list-group-flush">`)
 	for _, f := range data.Forms {
@@ -74,7 +74,9 @@ func writeJuniorClubWorkspace(w http.ResponseWriter, r *http.Request, p junior.P
 	if staff {
 		href = fmt.Sprintf("/admin/juniors/fixtures?club_id=%d%s", clubID, seasonSuffix)
 	}
-	fmt.Fprintf(w, `</ul><a class="btn btn-outline-secondary mt-3" href="%s">Open fixtures and export</a></div></section><section class="card mb-4" id="club-concessions"><div class="card-body"><h2 class="h4">Concession history</h2><p class="small text-muted">Review candidates and confirmed decisions remain distinct. Each record identifies the fixture and conceding side.</p><ul class="list-group list-group-flush">`, escapeHTML(href))
+	fmt.Fprintf(w, `</ul><a class="btn btn-outline-secondary mt-3" href="%s">Open fixtures and export</a></div></section>`, escapeHTML(href))
+	juniorRenderClubGrounds(w, data.Grounds, staff)
+	fmt.Fprint(w, `<section class="card mb-4" id="club-concessions"><div class="card-body"><h2 class="h4">Concession history</h2><p class="small text-muted">Review candidates and confirmed decisions remain distinct. Each record identifies the fixture and conceding side.</p><ul class="list-group list-group-flush">`)
 	for _, c := range data.Concessions {
 		href = path("concessions")
 		if staff {
