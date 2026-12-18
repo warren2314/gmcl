@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -646,13 +647,26 @@ func juniorRenderBuilderItem(w http.ResponseWriter, i int, f junior.FormField) {
 		checked = " checked"
 	}
 	fmt.Fprintf(w, `</select></label><label class="col-12">More information (optional)<textarea class="form-control" name="field_description_%d" maxlength="4000" rows="3">%s</textarea></label>
-<label class="col-md-8" data-item-choices>Choices (one per line)<textarea class="form-control" name="field_options_%d" rows="2">%s</textarea></label>
+<label class="col-md-8" data-item-choices>Choices (one per line, press Enter after each)<textarea class="form-control" name="field_options_%d" rows="%d">%s</textarea><span class="form-text d-block" data-choice-count aria-live="polite"></span></label>
 <div class="col-md-4" data-item-required><label class="form-check mt-4"><input class="form-check-input" type="checkbox" name="field_required_%d" value="1"%s>Answer required</label></div>
 <div class="col-12 d-flex gap-2 flex-wrap">
 <button type="button" class="btn btn-sm btn-outline-secondary" data-item-action="up">Move up</button>
 <button type="button" class="btn btn-sm btn-outline-secondary" data-item-action="down">Move down</button>
 <button type="button" class="btn btn-sm btn-outline-danger" data-item-action="remove">Remove</button>
-</div></div></details>`, i, escapeHTML(f.Description), i, escapeHTML(strings.Join(f.Options, "\n")), i, checked)
+</div></div></details>`, i, escapeHTML(f.Description), i, juniorChoiceRows(len(f.Options)), escapeHTML(strings.Join(f.Options, "\n")), i, checked)
+}
+
+// juniorChoiceRows sizes the choices box so every saved choice is visible
+// without scrolling (one spare line for the next choice), within sensible limits.
+func juniorChoiceRows(choices int) int {
+	rows := choices + 1
+	if rows < 4 {
+		rows = 4
+	}
+	if rows > 31 {
+		rows = 31
+	}
+	return rows
 }
 
 const juniorFormBuilderScript = `<script>
@@ -743,6 +757,20 @@ const juniorFormBuilderScript = `<script>
 		}
 	});
 
+	// Show how many choices the club will see, grow the box so none are
+	// hidden, and warn when a line looks like several choices run together.
+	function describeChoices(box, note) {
+		const lines = box.value.split('\n').map(line => line.trim()).filter(Boolean);
+		box.rows = Math.min(Math.max(lines.length + 1, 4), 31);
+		if (!note) return;
+		let text = lines.length === 1 ? '1 choice' : lines.length + ' choices';
+		text += lines.length ? ': ' + lines.join(' | ') + '.' : '.';
+		if (lines.some(line => /[,;]/.test(line))) {
+			text += ' A line contains a comma or semicolon; if it holds more than one choice, put each on its own line.';
+		}
+		note.textContent = text;
+	}
+
 	function refresh() {
 		const items = Array.from(list.children);
 		for (const [index, item] of items.entries()) {
@@ -756,7 +784,9 @@ const juniorFormBuilderScript = `<script>
 			item.querySelector('[data-item-title]').textContent = label.value.trim() || (question ? 'New question' : 'New section');
 			const choices = item.querySelector('[data-item-choices]');
 			const required = item.querySelector('[data-item-required]');
-			choices.hidden = choices.querySelector('textarea').disabled = type !== 'select';
+			const choiceBox = choices.querySelector('textarea');
+			choices.hidden = choiceBox.disabled = type !== 'select';
+			describeChoices(choiceBox, choices.querySelector('[data-choice-count]'));
 			required.hidden = required.querySelector('input').disabled = !question || type === 'team_entries';
 			item.querySelector('[data-item-action="up"]').disabled = index === 0;
 			item.querySelector('[data-item-action="down"]').disabled = index === items.length - 1;
@@ -978,6 +1008,7 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 				juniorHTTPError(w, r, junior.ErrValidation)
 				return
 			}
+			var submissionID int64
 			if p.AdminID > 0 {
 				err = svc.ReviewForm(r.Context(), p, id, juniorFixtureFormID(r, "submission_id"), r.FormValue("action"), r.FormValue("reason"))
 			} else {
@@ -1052,11 +1083,22 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 						values[field.Key] = string(raw)
 					}
 				}
-				_, err = svc.SaveFormResponse(r.Context(), p, id, revision, values, action == "submit")
+				submissionID, err = svc.SaveFormResponse(r.Context(), p, id, revision, values, action == "submit")
 			}
 			if err != nil {
 				juniorHTTPError(w, r, err)
 				return
+			}
+			success := "Saved. Any submitted response has a permanent receipt below."
+			if p.AdminID == 0 && submissionID > 0 && r.FormValue("action") == "submit" {
+				// The response is already saved; a confirmation email is a
+				// courtesy, so a mail problem never blocks the club.
+				if mailErr := s.juniorAccessService().SendSubmissionReceipt(r.Context(), p, id, submissionID); mailErr != nil {
+					log.Printf("junior form %d submission %d: confirmation email not sent: %v", id, submissionID, mailErr)
+					success = "Submitted. Your receipt is below. (We could not send a confirmation email this time.)"
+				} else {
+					success = "Submitted. Your receipt is below, and a confirmation email has been sent to you."
+				}
 			}
 			// After a first-time registration, take the Junior Lead to the
 			// optional contacts step before they enter the club portal.
@@ -1064,7 +1106,7 @@ func (s *Server) handleJuniorFormAssignment() http.HandlerFunc {
 				http.Redirect(w, r, "/junior/welcome", http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, juniorFormLink(p, id)+"?success="+url.QueryEscape("Saved. Any submitted response has a permanent receipt below."), http.StatusSeeOther)
+			http.Redirect(w, r, juniorFormLink(p, id)+"?success="+url.QueryEscape(success), http.StatusSeeOther)
 			return
 		}
 		receipts, err := svc.FormSubmissionHistory(r.Context(), p, id)
@@ -1306,13 +1348,13 @@ func juniorRenderFormAnswer(w http.ResponseWriter, f junior.FormField, value str
 		fmt.Fprint(w, `</fieldset>`)
 	case "club_grounds":
 		entries, _ := junior.ParseRegistrationGrounds(value, false)
-		fmt.Fprint(w, `<p>Enter up to five home grounds used for junior cricket. Include the full address, UK postcode and any pitch/layout notes. Leave unused rows blank.</p>`)
+		fmt.Fprint(w, `<p>Enter up to five home grounds used for junior cricket. Include the full address and UK postcode. Leave unused rows blank.</p><p class="small text-muted">For each ground, tell us how many junior games can be played <strong>at the same time</strong>, by age group. If the space can be set out in different ways, list each one separately with "or", for example "2 U11 games at once, or 1 U15 game, or 4 U9 games". Say so if two different age groups can play side by side, for example "1 U11 and 1 U13 together". Games at different times of day do not need to be counted. The league uses this to avoid booking more games than the ground can hold.</p>`)
 		for i := 0; i < junior.MaxRegistrationGrounds; i++ {
 			var entry junior.RegistrationGroundEntry
 			if i < len(entries) {
 				entry = entries[i]
 			}
-			fmt.Fprintf(w, `<div class="row g-2 mb-2 border rounded p-2"><label class="col-md-4">Ground %d name<input class="form-control" name="ground_%s_%d_name" maxlength="200" value="%s"></label><label class="col-md-5">Address / site description<input class="form-control" name="ground_%s_%d_address" maxlength="500" value="%s"></label><label class="col-md-3">Postcode<input class="form-control" name="ground_%s_%d_postcode" maxlength="10" value="%s"></label><label class="col-12">Pitch / layout notes (optional)<input class="form-control" name="ground_%s_%d_notes" maxlength="500" value="%s" placeholder="e.g. 2 U11 pitches or 1 U15 pitch"></label></div>`, i+1, f.Key, i, escapeHTML(entry.Name), f.Key, i, escapeHTML(entry.Address), f.Key, i, escapeHTML(entry.Postcode), f.Key, i, escapeHTML(entry.LayoutNotes))
+			fmt.Fprintf(w, `<div class="row g-2 mb-2 border rounded p-2"><label class="col-md-4">Ground %d name<input class="form-control" name="ground_%s_%d_name" maxlength="200" value="%s"></label><label class="col-md-5">Address / site description<input class="form-control" name="ground_%s_%d_address" maxlength="500" value="%s"></label><label class="col-md-3">Postcode<input class="form-control" name="ground_%s_%d_postcode" maxlength="10" value="%s"></label><label class="col-12">Games at the same time (optional)<input class="form-control" name="ground_%s_%d_notes" maxlength="500" value="%s" placeholder="e.g. 2 U11 games at once, or 1 U15 game, or 4 U9 games"></label></div>`, i+1, f.Key, i, escapeHTML(entry.Name), f.Key, i, escapeHTML(entry.Address), f.Key, i, escapeHTML(entry.Postcode), f.Key, i, escapeHTML(entry.LayoutNotes))
 		}
 		fmt.Fprint(w, `</fieldset>`)
 	case "long_text":

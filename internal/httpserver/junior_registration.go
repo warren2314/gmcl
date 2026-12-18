@@ -243,7 +243,7 @@ func (s *Server) handleJuniorRegistrationApproval() http.HandlerFunc {
 		}
 
 		if len(groundEntries) > 0 {
-			fmt.Fprint(w, `<section class="card mb-3"><div class="card-header">Home grounds submitted</div><div class="card-body"><p class="small text-muted">Choose whether to add each new ground to the saved grounds directory now (requires confirming at least one simultaneous pitch layout) or keep it on the registration receipt only.</p>`)
+			fmt.Fprint(w, `<section class="card mb-3"><div class="card-header">Home grounds submitted</div><div class="card-body"><p class="small text-muted">Choose whether to add each new ground to the saved grounds directory now (requires confirming at least one simultaneous pitch layout) or keep it on the registration receipt only.</p><p class="small text-muted">Enter how many games of each age can be played <strong>at the same time</strong> in one layout, using the club's note as a guide. Only one layout fits here. If the club gave more than one ("2 U11 or 1 U15"), enter the first one now, then add the others as extra rows on the Grounds page after approval.</p>`)
 			for i, g := range groundEntries {
 				dec := groundDecisions[i]
 				saveChecked := ""

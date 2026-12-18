@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -53,7 +54,12 @@ func TestJuniorFormHTTPWorkflowPostgres(t *testing.T) {
 	seed := seedJuniorFixtureProgramme(t, ctx, pool)
 	svc := junior.NewService(pool)
 	grant := seedJuniorAccess(t, pool, seed.Clubs[0], seed.Admin.AdminID, "form-lead-a@example.invalid")
-	server := &Server{DB: pool, LondonLoc: juniorLondon()}
+	type sentReceipt struct{ to, subject, body string }
+	var receipts []sentReceipt
+	server := &Server{DB: pool, LondonLoc: juniorLondon(), JuniorAccessMailer: func(_ context.Context, to, subject, body string) error {
+		receipts = append(receipts, sentReceipt{to, subject, body})
+		return nil
+	}}
 	router := chi.NewRouter()
 	router.Mount("/admin", server.adminRouter())
 	router.Mount("/junior", server.juniorPortalRouter())
@@ -151,10 +157,19 @@ func TestJuniorFormHTTPWorkflowPostgres(t *testing.T) {
 		t.Fatalf("receipt: %+v %v", own, err)
 	}
 	firstReceipt := own.SubmissionID
+	if len(receipts) != 1 || receipts[0].to != "form-lead-a@example.invalid" || receipts[0].subject != "Received: Synthetic official form" || !strings.Contains(receipts[0].body, "The league will now review it") {
+		t.Fatalf("submission confirmation email: %+v", receipts)
+	}
+	if !strings.Contains(submitted.Header().Get("Location"), url.QueryEscape("confirmation email has been sent")) {
+		t.Fatalf("submit success message: %s", submitted.Header().Get("Location"))
+	}
 	assertQueues()
 	repeated := juniorPortalTestRequest(t, router, grant, "POST", path, draft)
 	if repeated.Code != 303 {
 		t.Fatalf("repeated submit: %d %s", repeated.Code, repeated.Body.String())
+	}
+	if len(receipts) != 1 {
+		t.Fatalf("identical resubmission sent a second confirmation: %+v", receipts)
 	}
 	history, err := svc.FormSubmissionHistory(ctx, grant.Principal, own.ID)
 	if err != nil || len(history) != 1 {
@@ -172,6 +187,9 @@ func TestJuniorFormHTTPWorkflowPostgres(t *testing.T) {
 	revised := juniorPortalTestRequest(t, router, grant, "POST", path, draft)
 	if revised.Code != 303 {
 		t.Fatalf("resubmit: %d %s", revised.Code, revised.Body.String())
+	}
+	if len(receipts) != 2 || !strings.Contains(receipts[1].body, "Receipt: submission 2") {
+		t.Fatalf("revised submission confirmation: %+v", receipts)
 	}
 	own, err = svc.FormAssignment(ctx, grant.Principal, own.ID)
 	if err != nil {
